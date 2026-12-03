@@ -49,8 +49,8 @@ Spoken letters are understood however speech recognition writes them: "LJ" also 
 The hotkey (**Ctrl+Alt+Space** by default) works in every mode and skips the wake word. Change the mode with `--mode`, in the config file, or from the tray menu.
 
 ### Speech engines
-- `google` (default): free Google Web Speech. Needs internet.
-- `whisper`: runs **offline** with whisper.cpp. Use `--offline` or set `engine = "whisper"`. It downloads the model once (~140 MB for `base.en`), and recognition then takes about 0.1 s per phrase on Apple Silicon. Use `--whisper-model small.en` for better accuracy or `tiny.en` for speed. Non-English languages use the multilingual models automatically.
+- `whisper` (default): runs **offline** with whisper.cpp. It downloads the model once (~470 MB for `small.en`), and recognition then takes about 0.5 s per phrase on Apple Silicon. In tests it recognised all four wake words every time. Use `--whisper-model base.en` for speed (it misses about a third of the wake words). Non-English languages use the multilingual models automatically.
+- `google`: free Google Web Speech (`--engine google`), needs internet. It often drops "Jarvis" from its best guess, so VoiceOS picks an alternative transcription that contains a wake word when there is one. Saying only "Jarvis" usually isn't recognised.
 
 ## AI fallback
 
@@ -64,7 +64,7 @@ When the built-in commands don't understand you, an AI takes over:
 | `ollama` (default) | Local model (`gemma3:4b`): free, unlimited, private. About 1 s per reply on Apple Silicon, plus 2–5 s when it searches the web. |
 | `openrouter` | OpenRouter's free `~recursive/flint-latest:free` (50 requests/day, 5–10 s). Also used automatically if Ollama isn't running and a key is set. |
 
-- **Web search:** the AI can look things up (news, scores, prices, facts). It uses free web search without a key, falling back to Wikipedia, and gets back a few short snippets so even the small local model answers quickly.
+- **Web search:** the AI looks up facts that change or are easy to get wrong (results, winners, prices, populations, current office holders, anything with a year). It uses free web search without a key, falling back to Wikipedia's article intros. The answer is then written from those results alone, in a short separate request, so even the small local model stays accurate.
 - **When it's used:** only when the built-in commands fail, and only when you clearly spoke to the assistant (wake word, hotkey or typed). Several plain commands joined with "and" ("open YouTube and play lofi, then turn the volume down") run directly without the AI.
 - **Repeated questions:** answers are remembered for 30 minutes, so asking the same thing again is instant.
 - **What it can do:** the AI can't do anything you couldn't do by voice. It answers with plain commands ("open Notes", "search for X on google"), and the normal command handler runs them. It can't run shell commands, and it can't stop or reconfigure the assistant.

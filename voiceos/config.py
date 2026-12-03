@@ -42,7 +42,7 @@ class Config:
     mode: str = "wake"                 # wake | always | push
     wake_words: list[str] = field(default_factory=lambda: ["jarvis", "big j", "sniper", "lj"])
     hotkey: str = "<ctrl>+<alt>+<space>"
-    engine: str = "google"             # google | whisper
+    engine: str = "whisper"            # whisper (offline) | google
     whisper_model: str = ""            # empty = pick automatically from language
     language: str = "en-US"
     voice: str = ""

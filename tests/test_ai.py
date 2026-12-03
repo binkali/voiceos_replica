@@ -132,14 +132,28 @@ if __name__ == "__main__":
 class WebSearchFlowTests(unittest.TestCase):
     def test_search_then_answer(self):
         backend = ScriptedBackend(['{"say": "", "actions": [], "search": "spain world cup final score"}',
-                                   '{"say": "Spain beat Argentina one nil.", "actions": [], "search": ""}'])
+                                   '{"say": "Spain beat Argentina one nil."}'])
         searched = []
         c = ai_mod.AIClient(backend, search_fn=lambda q: searched.append(q) or "1. Final: Spain 1-0 Argentina")
         reply = c.plan("who won the world cup final", [], [])
         self.assertEqual(searched, ["spain world cup final score"])
         self.assertEqual(reply["say"], "Spain beat Argentina one nil.")
         self.assertIn("Spain 1-0 Argentina", backend.sent[1][-1]["content"])  # results were passed back
+        self.assertEqual(len(backend.sent[1]), 1)  # answered in a short, separate request
         self.assertEqual(len(c.history), 2)  # one user/assistant turn, not the search plumbing
+
+    def test_time_sensitive_answer_from_memory_is_checked(self):
+        backend = ScriptedBackend(['{"say": "Manchester City.", "actions": [], "search": ""}',
+                                   '{"say": "Real Madrid won it."}'])
+        searched = []
+        c = ai_mod.AIClient(backend, search_fn=lambda q: searched.append(q) or "1. Real Madrid won 2-0")
+        self.assertEqual(c.plan("who won the 2024 champions league final", [], [])["say"], "Real Madrid won it.")
+        self.assertEqual(searched, ["who won the 2024 champions league final"])
+
+    def test_general_knowledge_not_searched(self):
+        backend = ScriptedBackend(['{"say": "Eight.", "actions": [], "search": ""}'])
+        c = ai_mod.AIClient(backend, search_fn=lambda q: self.fail("searched"))
+        self.assertEqual(c.plan("how many legs does a spider have", [], [])["say"], "Eight.")
 
     def test_search_disabled(self):
         backend = ScriptedBackend(['{"say": "I am not sure.", "actions": [], "search": "x"}'])

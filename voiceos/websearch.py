@@ -29,13 +29,17 @@ def _ddgs(query: str, n: int) -> list[dict]:
 
 
 def _wikipedia(query: str, n: int, lang: str = "en") -> list[dict]:
-    url = (f"https://{lang}.wikipedia.org/w/api.php?action=query&list=search&format=json"
-           f"&srlimit={n}&srsearch={urllib.parse.quote(query)}")
+    """Top articles with their intro paragraph (which holds the key facts, unlike search snippets)."""
+    n = min(n, 3)
+    url = (f"https://{lang}.wikipedia.org/w/api.php?action=query&format=json&generator=search"
+           f"&gsrlimit={n}&gsrsearch={urllib.parse.quote(query)}"
+           f"&prop=extracts&exintro=1&explaintext=1&exlimit={n}")
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=8) as r:
-        hits = json.load(r).get("query", {}).get("search", [])
-    return [{"title": h["title"], "body": h.get("snippet", ""),
-             "url": f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(h['title'].replace(' ', '_'))}"}
-            for h in hits]
+        pages = json.load(r).get("query", {}).get("pages", {}).values()
+    pages = sorted(pages, key=lambda p: p.get("index", 99))
+    return [{"title": p["title"], "body": p.get("extract", ""),
+             "url": f"https://{lang}.wikipedia.org/wiki/{urllib.parse.quote(p['title'].replace(' ', '_'))}"}
+            for p in pages]
 
 
 def search(query: str, n: int = 5) -> list[dict]:
@@ -54,7 +58,7 @@ def compact(results: list[dict], max_chars: int = 1800) -> str:
     lines, used = [], 0
     for i, r in enumerate(results, 1):
         host = urllib.parse.urlparse(r.get("url", "")).netloc.removeprefix("www.")
-        line = f"{i}. {_clean(r['title'], 90)} ({host}): {_clean(r['body'], 300)}"
+        line = f"{i}. {_clean(r['title'], 90)} ({host}): {_clean(r['body'], (1000 if i == 1 else 400) if 'wikipedia' in host else 300)}"
         if used + len(line) > max_chars:
             break
         lines.append(line)

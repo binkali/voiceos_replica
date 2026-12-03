@@ -15,10 +15,11 @@ wake_word = ["jarvis", "big j", "sniper", "lj"]
 hotkey = "<ctrl>+<alt>+<space>"
 
 # Speech recognition:
-#   "google"  - free Google Web Speech, needs internet
-#   "whisper" - runs offline on this computer (downloads a model once, ~140 MB for base.en)
-engine = "google"
-# whisper_model = "base.en"   # tiny.en / base.en / small.en (English) or tiny / base / small (any language)
+#   "whisper" - runs offline on this computer (downloads the model once, ~470 MB for small.en).
+#               Recognises the wake words reliably.
+#   "google"  - free Google Web Speech, needs internet. Often drops "Jarvis".
+engine = "whisper"
+# whisper_model = "small.en"  # tiny.en / base.en (faster, less accurate) / small.en; or small (any language)
 
 language = "en-US"
 # voice = "Samantha"          # macOS: `say -v ?` lists voices. Windows: e.g. "Microsoft Zira Desktop"

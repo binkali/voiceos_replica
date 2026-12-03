@@ -71,14 +71,23 @@ Now: {now}
 INSTALLED APPS: {apps}
 RUNNING APPS: {running}"""
 
-SEARCH_RULE_ON = ('If answering needs current or specific facts you are not sure about (news, '
-                  'scores, prices, weather, recent events, people), leave "say" and "actions" '
-                  'empty and put a short web query in "search". You will get the results back.')
+SEARCH_RULE_ON = ('Questions about specific facts (events, results, winners, dates, people, '
+                  'prices, statistics, news, anything that may have changed) MUST be searched: '
+                  'leave "say" and "actions" empty and put a short web query in "search". You '
+                  'will get the results back. Only answer from memory for general knowledge '
+                  '(definitions, maths, how things work, jokes).')
 SEARCH_RULE_OFF = 'Always leave "search" empty.'
 
-AFTER_SEARCH = ("Web results for {query!r} (may be incomplete):\n{results}\n\n"
-                'Answer the user\'s request from these results. Reply with the same JSON, '
-                '"search" empty. Keep "say" to 1-3 short spoken sentences.')
+ANSWER_FROM_RESULTS = """\
+The user asked a voice assistant: "{question}"
+
+Web search results:
+{results}
+
+Answer the question using ONLY these results. Answer exactly what was asked (mind \
+the year or name in the question), in 1 to 2 short spoken sentences, plain text. \
+If the results don't contain the answer, say you couldn't find it. Reply with JSON: \
+{{"say": "<answer>"}}"""
 
 DESCRIBE_PROMPT = """\
 You are a desktop voice assistant called {name}. The user asked: "{question}"
@@ -94,6 +103,13 @@ website, whatever the question asks). Don't read out URLs or CSS syntax."""
 
 class AIError(Exception):
     pass
+
+
+# Questions whose answers change or are easy to get wrong from memory: always search them.
+_NEEDS_LOOKUP = re.compile(
+    r"\b(?:current(?:ly)?|latest|recent(?:ly)?|today|tonight|yesterday|tomorrow|this (?:week|month|year)|"
+    r"last (?:week|month|year|night)|right now|price|cost|costs|population|won|win|wins|winner|score|result|"
+    r"ceo|president|chancellor|prime minister|released?|died|born|elected|(?:19|20)\d\d)\b", re.I)
 
 
 # ============================================================================
@@ -132,7 +148,7 @@ class OllamaBackend:
         for m in msgs:
             m.pop("reasoning_details", None)
         body = {"model": self.model, "messages": msgs, "stream": False, "keep_alive": "30m",
-                "options": {"temperature": 0.3}}
+                "options": {"temperature": 0.2, "num_ctx": 8192}}
         if json_mode:
             body["format"] = "json"
         try:
@@ -235,14 +251,20 @@ class AIClient:
         message = self.backend.chat(messages)
         reply = self._parse_reply(message.get("content"))
 
-        if reply["search"] and self.search_fn and self.web_search:
+        can_search = bool(self.search_fn and self.web_search)
+        if can_search and not reply["search"] and not reply["actions"] and _NEEDS_LOOKUP.search(text):
+            reply["search"] = text  # answered a time-sensitive question from memory: check it
+
+        if reply["search"] and can_search:
             self.on_search(reply["search"])
             results = self.search_fn(reply["search"]) or "(no results found)"
-            messages += [{"role": "assistant", "content": message.get("content") or ""},
-                         {"role": "user", "content": AFTER_SEARCH.format(query=reply["search"], results=results)}]
-            message = self.backend.chat(messages)
-            reply = self._parse_reply(message.get("content"))
-            reply["searched"] = True
+            # A short, focused request: just the question and the results. Small models
+            # answer far more accurately without the long command prompt around it.
+            message = self.backend.chat([{"role": "user", "content": ANSWER_FROM_RESULTS.format(
+                question=text, results=results)}])
+            answer = self._parse_reply(message.get("content"))
+            reply = {"say": answer["say"], "actions": reply["actions"], "search": "", "searched": True}
+            message = {"content": json.dumps({"say": reply["say"], "actions": reply["actions"]})}
 
         # Keep the turn (reasoning_details passed back unmodified, as OpenRouter wants)
         # for follow-ups like "close it again".
