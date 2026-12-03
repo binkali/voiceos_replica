@@ -1,0 +1,9 @@
+SpeechRecognition>=3.10      # Google speech recognition (online engine)
+sounddevice>=0.4.6           # microphone
+numpy>=1.24
+psutil>=5.9                  # closing apps on Windows
+pywhispercpp>=1.3            # offline Whisper engine
+pystray>=0.19                # menu-bar / tray icon
+pillow>=10                   # tray icon drawing
+pynput>=1.7                  # global push-to-talk hotkey
+pyobjc-framework-Quartz>=10; sys_platform == "darwin"   # media keys on macOS

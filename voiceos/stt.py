@@ -1,0 +1,63 @@
+"""Speech-to-text engines. Both take raw 16 kHz mono 16-bit PCM and return text."""
+from __future__ import annotations
+
+import numpy as np
+
+RATE = 16000
+
+
+class GoogleSTT:
+    """Free Google Web Speech endpoint (via SpeechRecognition). Needs internet."""
+
+    name = "google"
+
+    def __init__(self, language: str = "en-US"):
+        import speech_recognition as sr
+        self._sr = sr
+        self.language = language
+        self.recognizer = sr.Recognizer()
+
+    def transcribe(self, pcm: bytes) -> str | None:
+        audio = self._sr.AudioData(pcm, RATE, 2)
+        try:
+            return self.recognizer.recognize_google(audio, language=self.language) or None
+        except self._sr.UnknownValueError:
+            return None
+        except self._sr.RequestError as e:
+            raise ConnectionError(f"Google speech service unavailable: {e}") from e
+
+
+class WhisperSTT:
+    """Offline recognition with whisper.cpp (pywhispercpp). Model downloads on first use."""
+
+    name = "whisper"
+    # Whisper "hears" these in noise; drop them so they never become commands.
+    _HALLUCINATIONS = {"", "you", "thank you", "thanks for watching", "bye", "[blank_audio]",
+                       "(silence)", "[music]", "(music)"}
+
+    def __init__(self, language: str = "en-US", model: str = ""):
+        try:
+            from pywhispercpp.model import Model
+        except ImportError as e:
+            raise RuntimeError("offline mode needs pywhispercpp: pip install pywhispercpp") from e
+        self.language = language.split("-")[0].lower()
+        model = model or ("base.en" if self.language == "en" else "base")
+        print(f"Loading Whisper model '{model}' (downloads once on first use)…")
+        self.model = Model(model, redirect_whispercpp_logs_to=None, print_progress=False,
+                           print_realtime=False, single_segment=True, no_context=True)
+        self._multilingual = not model.split("-")[0].endswith(".en")
+
+    def transcribe(self, pcm: bytes) -> str | None:
+        audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
+        params = {"language": self.language} if self._multilingual else {}
+        segments = self.model.transcribe(audio, **params)
+        text = " ".join(s.text.strip() for s in segments).strip()
+        if text.lower().strip(" .!?") in self._HALLUCINATIONS:
+            return None
+        return text or None
+
+
+def make_engine(name: str, language: str, whisper_model: str = ""):
+    if name == "whisper":
+        return WhisperSTT(language, whisper_model)
+    return GoogleSTT(language)

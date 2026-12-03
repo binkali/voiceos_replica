@@ -1,0 +1,62 @@
+# VoiceOS settings. This file lives at ~/.voiceos/config.toml.
+# After editing, say "reload config" (or use the tray menu) to apply custom commands.
+# Command-line flags override these values.
+
+# How the assistant decides you're talking to it:
+#   "wake"   - only acts on speech that starts with the wake word ("computer, open Safari")
+#   "always" - acts on every recognised command
+#   "push"   - only listens after you press the hotkey
+mode = "wake"
+wake_word = ["computer", "assistant"]
+
+# Global push-to-talk hotkey (works in every mode). pynput syntax, e.g. "<cmd>+<shift>+j".
+hotkey = "<ctrl>+<alt>+<space>"
+
+# Speech recognition:
+#   "google"  - free Google Web Speech, needs internet
+#   "whisper" - runs offline on this computer (downloads a model once, ~140 MB for base.en)
+engine = "google"
+# whisper_model = "base.en"   # tiny.en / base.en / small.en (English) or tiny / base / small (any language)
+
+language = "en-US"
+# voice = "Samantha"          # macOS: `say -v ?` lists voices. Windows: e.g. "Microsoft Zira Desktop"
+speak_replies = true
+sounds = true                  # short chime when the wake word is heard
+follow_up_seconds = 6          # after just "computer", how long to wait for the command
+
+# Extra names for your apps: spoken name = real app name
+[app_aliases]
+browser = "Safari"
+editor = "Visual Studio Code"
+
+# Extra websites for "open X" / "go to X"
+[sites]
+"school portal" = "https://example.edu"
+
+# ---------------------------------------------------------------------------
+# Custom commands. Each action is either something you could say to the
+# assistant, or one of these prefixes:
+#   "shell: <command>"   run a shell command
+#   "wait: <seconds>"    pause between actions
+#   "say: <text>"        speak something
+# Put {name} in a phrase to capture words and reuse them in the actions.
+# ---------------------------------------------------------------------------
+
+[[commands]]
+phrases = ["work mode", "start work", "let's work"]
+actions = ["open Visual Studio Code", "go to mail.google.com", "go to calendar.google.com"]
+say = "Work mode on. Good luck!"
+
+[[commands]]
+phrases = ["break time", "take a break"]
+actions = ["pause", "lock the screen"]
+say = "Enjoy your break."
+
+[[commands]]
+phrases = ["translate {text}"]
+actions = ["go to translate.google.com/?sl=auto&tl=en&text={text}"]
+say = "Translating."
+
+[[commands]]
+phrases = ["weather in {city}", "what's the weather in {city}"]
+actions = ["search for weather {city} on google"]
