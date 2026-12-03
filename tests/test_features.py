@@ -40,10 +40,25 @@ class NewIntentTests(unittest.TestCase):
         self.check("skip", "media", "next")
         self.check("previous track", "media", "previous")
         self.check("play lofi on youtube", "search", "lofi", engine="youtube")
+        self.check("play some lofi music", "search", "lofi music", engine="youtube")
+        self.check("play the music", "media", "play")
         self.check("stop spotify", "close", "spotify")
 
     def test_reload(self):
         self.check("reload config", "reload")
+
+
+class SpokenLetterWakeWordTests(unittest.TestCase):
+    W = ["jarvis", "big j", "sniper", "lj"]
+
+    def test_variants(self):
+        for said, rest in [("Jarvis, open Safari.", "open Safari."), ("Big J, next song", "next song"),
+                           ("big jay pause", "pause"), ("Sniper open notes", "open notes"),
+                           ("L.J., open Spotify", "open Spotify"), ("el jay mute", "mute"),
+                           ("L J volume up", "volume up"), ("Big J.", "")]:
+            self.assertEqual(strip_wake_word(said, self.W), (True, rest), said)
+        for said in ["I love Jarvis movies", "the sniper was good", "elijah open safari", "LJs house"]:
+            self.assertFalse(strip_wake_word(said, self.W)[0], said)
 
 
 class WakeWordTests(unittest.TestCase):
@@ -62,7 +77,10 @@ class ConfigTests(unittest.TestCase):
     def test_example_config_loads(self):
         cfg = config_mod.load(config_mod.EXAMPLE_PATH)
         self.assertEqual(cfg.mode, "wake")
-        self.assertEqual(cfg.wake_words, ["computer", "assistant"])
+        self.assertEqual(cfg.wake_words, ["jarvis", "big j", "sniper", "lj"])
+        self.assertEqual(cfg.name, "Jarvis")
+        self.assertEqual(cfg.ai_provider, "ollama")
+        self.assertEqual([e.source or e.query for e in cfg.instant], ["weather", "news"])
         self.assertGreaterEqual(len(cfg.commands), 3)
         self.assertEqual(cfg.app_aliases["editor"], "Visual Studio Code")
 
@@ -80,6 +98,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_custom_commands(self):
         cfg = config_mod.load(config_mod.EXAMPLE_PATH)
+        cfg.ai_enabled = False
         said = []
         a = Assistant(cfg, dry_run=True, say=said.append)
         self.assertEqual(a.handle_text("Work mode, please"), "Work mode on. Good luck!")

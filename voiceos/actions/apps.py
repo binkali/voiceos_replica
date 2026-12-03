@@ -337,3 +337,30 @@ def close(name: str, force: bool = False) -> list[str]:
     if IS_WINDOWS:
         return _win_close(name, force)
     raise AppError("closing apps is only supported on macOS and Windows")
+
+
+def installed_names() -> list[str]:
+    """Names of installed apps (for the AI's context)."""
+    try:
+        if IS_MAC:
+            return list(_mac_installed())
+        if IS_WINDOWS:
+            return list(_win_installed())
+    except Exception:
+        pass
+    return []
+
+
+def running_names() -> list[str]:
+    """Names of apps with windows / user processes that are running now."""
+    try:
+        if IS_MAC:
+            return _mac_running()
+        if IS_WINDOWS:
+            import psutil
+            names = {Path(p.info["name"] or "").stem for p in psutil.process_iter(["name"])}
+            known = {Path(v).stem.lower(): k for k, v in WIN_PROCESSES.items()}
+            return sorted({known[n.lower()].title() for n in names if n.lower() in known})
+    except Exception:
+        pass
+    return []

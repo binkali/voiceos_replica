@@ -35,7 +35,7 @@ class WhisperSTT:
     _HALLUCINATIONS = {"", "you", "thank you", "thanks for watching", "bye", "[blank_audio]",
                        "(silence)", "[music]", "(music)"}
 
-    def __init__(self, language: str = "en-US", model: str = ""):
+    def __init__(self, language: str = "en-US", model: str = "", hint_words: list[str] | None = None):
         try:
             from pywhispercpp.model import Model
         except ImportError as e:
@@ -43,8 +43,11 @@ class WhisperSTT:
         self.language = language.split("-")[0].lower()
         model = model or ("base.en" if self.language == "en" else "base")
         print(f"Loading Whisper model '{model}' (downloads once on first use)…")
+        # Mentioning the wake words in the prompt makes Whisper spell them the same way.
+        prompt = ", ".join(w.title() if len(w) > 3 else w.upper() for w in (hint_words or []))
         self.model = Model(model, redirect_whispercpp_logs_to=None, print_progress=False,
-                           print_realtime=False, single_segment=True, no_context=True)
+                           print_realtime=False, single_segment=True, no_context=True,
+                           initial_prompt=f"{prompt}." if prompt else "")
         self._multilingual = not model.split("-")[0].endswith(".en")
 
     def transcribe(self, pcm: bytes) -> str | None:
@@ -57,7 +60,7 @@ class WhisperSTT:
         return text or None
 
 
-def make_engine(name: str, language: str, whisper_model: str = ""):
+def make_engine(name: str, language: str, whisper_model: str = "", hint_words: list[str] | None = None):
     if name == "whisper":
-        return WhisperSTT(language, whisper_model)
+        return WhisperSTT(language, whisper_model, hint_words)
     return GoogleSTT(language)

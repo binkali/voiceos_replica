@@ -3,11 +3,13 @@
 # Command-line flags override these values.
 
 # How the assistant decides you're talking to it:
-#   "wake"   - only acts on speech that starts with the wake word ("computer, open Safari")
+#   "wake"   - only acts on speech that starts with a wake word ("Jarvis, open Safari")
 #   "always" - acts on every recognised command
 #   "push"   - only listens after you press the hotkey
 mode = "wake"
-wake_word = ["computer", "assistant"]
+# The first one is also the assistant's name. Spoken letters work too: "LJ" also
+# matches "L.J.", "L J" and "el jay".
+wake_word = ["jarvis", "big j", "sniper", "lj"]
 
 # Global push-to-talk hotkey (works in every mode). pynput syntax, e.g. "<cmd>+<shift>+j".
 hotkey = "<ctrl>+<alt>+<space>"
@@ -22,7 +24,31 @@ language = "en-US"
 # voice = "Samantha"          # macOS: `say -v ?` lists voices. Windows: e.g. "Microsoft Zira Desktop"
 speak_replies = true
 sounds = true                  # short chime when the wake word is heard
-follow_up_seconds = 6          # after just "computer", how long to wait for the command
+follow_up_seconds = 6          # after just the wake word, how long to wait for the command
+
+# Instant answers are researched in the background when the assistant starts and
+# refreshed every instant_refresh_minutes, so these phrases are answered at once.
+instant_refresh_minutes = 30
+
+# AI fallback for requests the built-in commands don't understand
+# ("open my email and look for flights to Rome", "who won the game yesterday?").
+# It is only asked when you used the wake word or the hotkey, never for background talk.
+[ai]
+enabled = true
+provider = "ollama"            # "ollama": local model, free and unlimited (https://ollama.com)
+                               # "openrouter": OpenRouter's free online model (50 requests/day)
+ollama_model = "gemma3:4b"     # install with: ollama pull gemma3:4b
+ollama_url = "http://localhost:11434"
+web_search = true              # let the AI look things up on the web (no key needed)
+api_key = ""                   # OpenRouter key (also used as a fallback if Ollama isn't running)
+reasoning = true               # OpenRouter only: smarter but a few seconds slower
+
+# Voice for spoken replies
+[speech]
+provider = "system"            # "system": built-in OS voice; "elevenlabs": natural voice
+elevenlabs_api_key = ""        # or set the ELEVENLABS_API_KEY environment variable
+# elevenlabs_voice = "JBFqnCBsd6RMkjVDRZzb"   # voice ID from elevenlabs.io (default: George)
+# elevenlabs_model = "eleven_flash_v2_5"
 
 # Extra names for your apps: spoken name = real app name
 [app_aliases]
@@ -60,3 +86,17 @@ say = "Translating."
 [[commands]]
 phrases = ["weather in {city}", "what's the weather in {city}"]
 actions = ["search for weather {city} on google"]
+
+# ---------------------------------------------------------------------------
+# Instant answers (researched at startup). Use source = "weather" (optional
+# location = "Berlin"; empty = detected from your internet connection),
+# source = "news" (headlines), or a web search query that gets summarised.
+# ---------------------------------------------------------------------------
+
+[[instant]]
+phrases = ["weather", "what's the weather", "how's the weather", "what's the weather like", "weather today"]
+source = "weather"
+
+[[instant]]
+phrases = ["news", "what's new", "what's in the news", "headlines", "today's news"]
+source = "news"                # optional: query = "technology" for a topic

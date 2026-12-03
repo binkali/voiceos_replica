@@ -27,6 +27,18 @@ _TRAILING_FILLER = re.compile(
 )
 _APP_SUFFIX = re.compile(r"\s+(?:app|application|program)$", re.I)
 
+_THING = r"(?:this|that|these|those|here|it)"
+_POINTER = re.compile(
+    rf"(?:"
+    rf"(?:what|who|which|where)(?:'?s| is| are| does| do| am i| can i)?\b.*\b{_THING}"
+    rf"|(?:explain|describe|summari[sz]e|translate|read|define|identify|tell me (?:more )?about|"
+    rf"what do you (?:know|think) about)\b.*\b{_THING}"
+    rf"|.*\b(?:i'?m|i am|am i) (?:looking|pointing) at"
+    rf"|.*\bunder (?:the |my )?(?:mouse|cursor|pointer)"
+    rf"|.*\b(?:selected|highlighted|marked|circled) (?:text|part|word|area|thing)"
+    rf")\b.*",
+)
+
 
 def normalize(text: str) -> str:
     text = text.strip().lower()
@@ -108,12 +120,20 @@ def parse(text: str) -> Command:
     if re.search(r"\b(?:volume down|turn (?:it |the volume )?down|decrease (?:the )?volume|lower (?:the )?volume|quieter)\b", t):
         return Command("volume", "down")
 
+    # --- what is under the mouse ("what is this", "what font is that") -------------
+    if len(t.split()) <= 10 and _POINTER.fullmatch(t):
+        return Command("pointer", t)
+
     # --- search ------------------------------------------------------------
     engines = "|".join(SEARCH_ENGINES)
     m = re.fullmatch(rf"(?:search|look up|find|look for)(?: for)? (.+?) (?:on|in|using) ({engines})", t)
     if m:
         return Command("search", m.group(1), {"engine": m.group(2)})
     m = re.fullmatch(r"(?:play|watch) (.+?) on youtube", t)
+    if m:
+        return Command("search", m.group(1), {"engine": "youtube"})
+    # "play some lofi music" / "put on taylor swift": find it on YouTube
+    m = re.fullmatch(r"(?:play|put on|watch)(?: me)? (?:some |a |an |the )?(.+)", t)
     if m:
         return Command("search", m.group(1), {"engine": "youtube"})
     m = re.fullmatch(rf"({engines})(?: search)?(?: for)? (.+)", t)
@@ -161,6 +181,8 @@ Things you can say:
   brightness up / down / set brightness to 70
   play / pause / next song / previous song
   take a screenshot / lock the screen / put the computer to sleep
+  what is this / what font is this /         (about what the mouse points at,
+    explain the highlighted text                 or the area you circled with it)
   what time is it / what's the date
   reload config                 re-reads your custom commands
   help

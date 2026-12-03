@@ -21,15 +21,39 @@ IDLE, LISTENING, ACTIVE, THINKING, SPEAKING, ERROR = (
     "idle", "listening", "active", "thinking", "speaking", "error")
 
 
+# How speech recognition may write a spoken letter ("LJ" -> "el jay", "Big J" -> "big jay")
+LETTER_NAMES = {
+    "a": "a|ay", "b": "b|bee|be", "c": "c|see|sea|cee", "d": "d|dee", "e": "e", "f": "f|ef|eff",
+    "g": "g|gee", "h": "h|aitch", "i": "i|eye", "j": "j|jay|jey", "k": "k|kay|cay", "l": "l|el|elle|ell",
+    "m": "m|em", "n": "n|en", "o": "o|oh", "p": "p|pee", "q": "q|queue|cue", "r": "r|are|ar",
+    "s": "s|es|ess", "t": "t|tee|tea", "u": "u|you", "v": "v|vee", "w": "w|double u", "x": "x|ex",
+    "y": "y|why", "z": "z|zed|zee",
+}
+
+
+def _token_pattern(token: str) -> str:
+    """'lj' (spoken letters) -> matches LJ / L J / el jay;  'jarvis' -> 'jarvis'."""
+    token = token.lower()
+    is_letters = token.isalpha() and (len(token) == 1 or (len(token) <= 3 and not re.search(r"[aeiouy]", token)))
+    if not is_letters:
+        return re.escape(token)
+    spelled = r"\W*".join(f"(?:{LETTER_NAMES[c]})" for c in token)
+    return f"(?:{re.escape(token)}|{spelled})"
+
+
+def wake_pattern(wake_word: str) -> str:
+    return r"\W+".join(_token_pattern(t) for t in wake_word.split())
+
+
 def strip_wake_word(text: str, wake_words: list[str]) -> tuple[bool, str]:
-    """('Hey computer, open Safari', ['computer']) -> (True, 'open Safari')"""
+    """('Hey Jarvis, open Safari', ['jarvis']) -> (True, 'open Safari')"""
     t = text.strip()
+    t = re.sub(r"(?<=\b[A-Za-z])\.", "", t)  # "L.J." -> "LJ", "Big J." -> "Big J"
     for w in sorted(wake_words, key=len, reverse=True):
-        words = r"\W+".join(map(re.escape, w.split()))
-        m = re.match(rf"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?{words}\b\W*(.*)$", t, re.I | re.S)
+        m = re.match(rf"^\W*(?:(?:hey|hi|ok|okay|yo)\W+)?{wake_pattern(w)}\b\W*(.*)$", t, re.I | re.S)
         if m:
             return True, m.group(1).strip()
-    return False, t
+    return False, text.strip()
 
 
 def chime(kind: str = "start") -> None:
@@ -57,13 +81,23 @@ class Engine:
         self.stt = stt
         self.speaker = speaker
         self.mode = mode
-        self.wake_words = wake_words or ["computer"]
+        self.wake_words = wake_words or ["jarvis"]
         self.sounds = sounds
         self.follow_up_s = follow_up_s
         self.on_state = on_state or (lambda state, detail: None)
         self._trigger = threading.Event()
         self._stop = threading.Event()
         self._mode_changed = threading.Event()
+        assistant.on_ai_start = self._ai_started
+        assistant.on_search = self._searching
+
+    def _ai_started(self) -> None:
+        print("🤖 thinking…")
+        self._state(THINKING, "Thinking…")
+
+    def _searching(self, query: str) -> None:
+        print(f"🔎 searching the web: {query}")
+        self._state(THINKING, f"Searching: {query}")
 
     # --- control (thread-safe) ----------------------------------------------
     def trigger(self) -> None:
@@ -104,10 +138,10 @@ class Engine:
             time.sleep(1)
             return None
 
-    def _respond(self, command_text: str) -> None:
+    def _respond(self, command_text: str, addressed: bool = True) -> None:
         print(f"🎤 {command_text}")
         self._state(THINKING, command_text)
-        reply = self.assistant.handle_text(command_text)
+        reply = self.assistant.handle_text(command_text, addressed=addressed)
         if reply:
             self._state(SPEAKING, reply)
             self.speaker.say(reply)
@@ -147,8 +181,9 @@ class Engine:
                 continue
 
             if self.mode == "always":
-                _, rest = strip_wake_word(text, self.wake_words)
-                self._respond(rest or text)
+                # Every command works, but only speech with the wake word may use the AI.
+                woke, rest = strip_wake_word(text, self.wake_words)
+                self._respond(rest or text, addressed=woke)
                 continue
 
             woke, rest = strip_wake_word(text, self.wake_words)

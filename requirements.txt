@@ -7,3 +7,5 @@ pystray>=0.19                # menu-bar / tray icon
 pillow>=10                   # tray icon drawing
 pynput>=1.7                  # global push-to-talk hotkey
 pyobjc-framework-Quartz>=10; sys_platform == "darwin"   # media keys on macOS
+ddgs>=9                      # free web search for the AI (no key)
+pyobjc-framework-ApplicationServices>=10; sys_platform == "darwin"  # "what is this": reading screen elements
