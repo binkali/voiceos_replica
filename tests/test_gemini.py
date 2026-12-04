@@ -94,7 +94,7 @@ class GeminiRequestTests(unittest.TestCase):
     def test_questions_use_google_search_grounding_in_one_request(self):
         b = ai_mod.GeminiBackend("k")
         self.replies = [gemini_reply("Spain won the final [1].")]
-        c = ai_mod.AIClient(b, search_fn=lambda q: self.fail("ddgs must not be used with Gemini"))
+        c = ai_mod.AIClient(b)
         reply = c.plan("who won the world cup final", ["Safari"], [])
         self.assertEqual(reply["say"], "Spain won the final.")  # citation marker removed
         self.assertEqual(len(self.sent), 1)
@@ -195,13 +195,9 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(ai_mod.is_lookup_question("which apps are running", grounded=True))
         self.assertFalse(ai_mod.is_lookup_question("who are you", grounded=True))
 
-    def test_backend_order(self):
-        dead = "http://127.0.0.1:9"
-        b = ai_mod.make_backend("gemini", ollama_url=dead, gemini_key="k")
-        self.assertEqual(b.name, "gemini")
-        b = ai_mod.make_backend("ollama", ollama_url=dead, gemini_key="k")
-        self.assertEqual(b.name, "gemini")  # Ollama isn't running: Gemini takes over
-        self.assertIsNone(ai_mod.make_backend("gemini", ollama_url=dead))
+    def test_backend_needs_a_key(self):
+        self.assertEqual(ai_mod.make_backend("k").name, "gemini")
+        self.assertIsNone(ai_mod.make_backend(""))
 
 
 if __name__ == "__main__":

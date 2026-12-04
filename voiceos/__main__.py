@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--whisper-model", help="tiny.en, base.en, small.en, … (default: base.en)")
     ap.add_argument("--lang", help="speech recognition language, e.g. en-US, de-DE")
     ap.add_argument("--voice", help="TTS voice name (macOS: `say -v ?` lists them)")
-    ap.add_argument("--ai", choices=("gemini", "ollama", "openrouter", "off"), help="AI fallback provider")
+    ap.add_argument("--ai", choices=("gemini", "off"), help="turn the Gemini AI on or off")
     ap.add_argument("--tts", choices=("elevenlabs", "system"), help="voice for replies")
     ap.add_argument("--mute", action="store_true", help="don't speak replies out loud")
     ap.add_argument("--no-sounds", action="store_true", help="no chimes")
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.ai == "off":
         cfg.ai_enabled = False
     elif args.ai:
-        cfg.ai_provider = args.ai
+        cfg.ai_enabled = True
     if args.tts:
         cfg.tts_provider = args.tts
     if args.mute:
@@ -229,4 +229,10 @@ def run_terminal(engine, cfg) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = main()
+    # Exit right away: background threads (instant-answer research, web searches) may still be
+    # running, and waiting for them at shutdown can hang. Everything worth keeping is saved already.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    import os
+    os._exit(code or 0)

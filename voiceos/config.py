@@ -59,11 +59,6 @@ class Config:
     sites: dict[str, str] = field(default_factory=dict)
     commands: list[CustomCommand] = field(default_factory=list)
     ai_enabled: bool = True
-    ai_provider: str = "ollama"        # gemini | ollama (local) | openrouter
-    ai_ollama_model: str = "gemma3:4b"
-    ai_ollama_url: str = "http://localhost:11434"
-    ai_api_key: str = ""               # OpenRouter key, or the OPENROUTER_API_KEY environment variable
-    ai_reasoning: bool = True
     ai_web_search: bool = True
     ai_gemini_key: str = ""            # or GEMINI_API_KEY, or the OS keychain (--set-key gemini)
     ai_gemini_model: str = "gemini-2.5-flash"
@@ -131,11 +126,6 @@ def load(path: Path | str | None = None) -> Config:
 
     ai = data.get("ai", {})
     cfg.ai_enabled = bool(ai.get("enabled", True))
-    cfg.ai_provider = str(ai.get("provider", cfg.ai_provider))
-    cfg.ai_ollama_model = str(ai.get("ollama_model", cfg.ai_ollama_model))
-    cfg.ai_ollama_url = str(ai.get("ollama_url", cfg.ai_ollama_url))
-    cfg.ai_api_key = str(ai.get("api_key", ""))
-    cfg.ai_reasoning = bool(ai.get("reasoning", True))
     cfg.ai_web_search = bool(ai.get("web_search", True))
     cfg.ai_gemini_key = str(ai.get("gemini_api_key", ""))
     cfg.ai_gemini_model = str(ai.get("gemini_model", cfg.ai_gemini_model)) or cfg.ai_gemini_model
@@ -168,8 +158,6 @@ def load(path: Path | str | None = None) -> Config:
         raise ConfigError(f"{path}: mode must be one of {', '.join(MODES)}")
     if cfg.engine not in ("google", "whisper"):
         raise ConfigError(f"{path}: engine must be 'google' or 'whisper'")
-    if cfg.ai_provider not in ("gemini", "ollama", "openrouter"):
-        raise ConfigError(f"{path}: [ai] provider must be 'gemini', 'ollama' or 'openrouter'")
     if cfg.tts_provider not in ("elevenlabs", "system"):
         raise ConfigError(f"{path}: [speech] provider must be 'elevenlabs' or 'system'")
     return cfg

@@ -15,6 +15,11 @@ import time
 import urllib.parse
 import urllib.request
 
+try:  # imported here, not inside background threads: an import running in a thread while
+    from ddgs import DDGS  # the program exits can deadlock Python's shutdown
+except ImportError:  # pragma: no cover
+    DDGS = None
+
 UA = {"User-Agent": "Mozilla/5.0 (VoiceOS desktop assistant)"}
 TIMEOUT = 4          # seconds per source; a spoken answer that takes longer isn't worth waiting for
 DDGS_GRACE = 3.5     # how long ddgs may take before Wikipedia's results are used instead
@@ -28,7 +33,8 @@ def _clean(text: str, limit: int) -> str:
 
 
 def _ddgs(query: str, n: int) -> list[dict]:
-    from ddgs import DDGS
+    if DDGS is None:
+        return []
     out = []
     for r in DDGS(timeout=TIMEOUT).text(query, max_results=n):
         out.append({"title": r.get("title", ""), "body": r.get("body", ""), "url": r.get("href", "")})
@@ -97,7 +103,8 @@ def search_compact(query: str) -> str:
 
 def news(query: str = "", n: int = 8) -> list[dict]:
     """Current headlines (ddgs news search)."""
-    from ddgs import DDGS
+    if DDGS is None:
+        return []
     results = DDGS(timeout=TIMEOUT + 2).news(query or "world news", max_results=n)
     return [{"title": r.get("title", ""), "body": r.get("body", ""), "url": r.get("url", "")}
             for r in results]

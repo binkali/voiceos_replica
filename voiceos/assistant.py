@@ -10,7 +10,7 @@ from urllib.parse import quote_plus
 
 from . import ai as ai_mod
 from . import config as config_mod
-from . import keys, pointer, quick, websearch
+from . import keys, pointer, quick
 from .actions import apps, desktop, system, web
 from .instant import InstantAnswers
 from .commands import HELP_TEXT, Command, normalize, parse
@@ -82,14 +82,12 @@ class Assistant:
         self.ai = None
         if cfg.ai_enabled:
             backend = ai_mod.make_backend(
-                cfg.ai_provider, ollama_model=cfg.ai_ollama_model, ollama_url=cfg.ai_ollama_url,
-                openrouter_key=ai_mod.api_key_from(cfg.ai_api_key), reasoning=cfg.ai_reasoning,
                 gemini_key=ai_mod.gemini_key_from(cfg.ai_gemini_key), gemini_model=cfg.ai_gemini_model,
                 gemini_thinking=cfg.ai_gemini_thinking, gemini_tools=cfg.ai_gemini_function_calling,
                 gemini_audio=cfg.ai_gemini_audio)
             if backend:
                 self.ai = ai_mod.AIClient(backend, web_search=cfg.ai_web_search, name=cfg.name,
-                                          search_fn=websearch.search_compact, facts_fn=self.memory.all)
+                                          facts_fn=self.memory.all)
                 self.ai.on_search = lambda q: self.on_search(q)
         if self.instant:
             self.instant.stop()
@@ -115,32 +113,23 @@ class Assistant:
         if not self.ai:
             return "off"
         b = self.ai.backend
-        return f"{b.name} ({getattr(b, 'model', ai_mod.OPENROUTER_MODEL)})"
+        return f"{b.name} ({getattr(b, 'model', '')})"
 
     def ai_note(self) -> str:
         """A hint for the startup banner when the chosen AI isn't the one in use (e.g. no key yet)."""
         cfg = self.cfg
         if not cfg.ai_enabled:
             return ""
-        if cfg.ai_provider == "gemini" and not ai_mod.gemini_key_from(cfg.ai_gemini_key):
-            using = f"using {self.describe_ai()} meanwhile" if self.ai else "no AI meanwhile"
-            return ("Gemini has no API key yet (" + using + "). Get a free key at "
-                    "https://aistudio.google.com/apikey, then put it in gemini_api_key under [ai] in "
-                    f"{config_mod.CONFIG_PATH}, set GEMINI_API_KEY, or run: python -m voiceos --set-key gemini. "
-                    "Then say 'reload config'.")
         if not self.ai:
-            return ("No AI available: add a Gemini key (see above), start Ollama (ollama serve), "
-                    "or add an OpenRouter key under [ai].")
-        if self.ai.backend.name != cfg.ai_provider:
-            return f"{cfg.ai_provider} isn't available, using {self.describe_ai()} instead."
+            return ("Gemini has no API key yet, so the AI is off (commands and quick answers still work). "
+                    "Get a free key at https://aistudio.google.com/apikey, then put it in gemini_api_key "
+                    f"under [ai] in {config_mod.CONFIG_PATH}, set GEMINI_API_KEY, or run: "
+                    "python -m voiceos --set-key gemini. Then say 'reload config'.")
         return ""
 
-    def switch_ai(self, provider: str) -> str:
-        """Change the AI backend at runtime ("off" turns it off). Returns what's now in use."""
-        if provider == "off":
-            self.cfg.ai_enabled = False
-        else:
-            self.cfg.ai_enabled, self.cfg.ai_provider = True, provider
+    def switch_ai(self, on: bool) -> str:
+        """Turn the AI on or off at runtime. Returns what's now in use."""
+        self.cfg.ai_enabled = on
         self.apply_config(self.cfg)
         return self.describe_ai()
 

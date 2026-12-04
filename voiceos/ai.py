@@ -5,21 +5,17 @@ turns the request into a spoken reply plus a list of plain commands that the
 normal parser already knows ("open Mail", "search for X on google"), so the AI
 can never do anything the assistant couldn't do by voice anyway.
 
-Backends:
-  gemini      Google Gemini with an API key: fast, answers with live Google Search
-              results in one request, can see the screen and hear the audio
-  ollama      local model (default gemma3:4b): free, unlimited, private
-  openrouter  OpenRouter's free `~recursive/flint-latest:free` model (daily limit)
+The AI is Google Gemini, used with an API key (aistudio.google.com/apikey).
+Without a key there is no AI; the built-in commands and quick answers still work.
 
-Questions that need current facts go the fastest way available:
-  Gemini      one grounded request (Gemini searches Google itself), streamed so
-              the first sentence is spoken while the rest is still generated
-  others      a web search (started early, in parallel) plus one short answer request
+Questions go straight to one grounded request (Gemini searches Google itself),
+streamed so the first sentence is spoken while the rest is still generated.
+Commands come back as function calls. Gemini also hears the recording and, for
+"what is this", sees a screenshot.
 """
 from __future__ import annotations
 
 import base64
-import concurrent.futures
 import datetime as dt
 import io
 import json
@@ -31,10 +27,6 @@ from typing import Callable, Iterator
 
 from . import keys, net
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-OPENROUTER_MODEL = "~recursive/flint-latest:free"
-OLLAMA_URL = "http://localhost:11434"
-OLLAMA_MODEL = "gemma3:4b"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 GEMINI_MODEL = "gemini-2.5-flash"
 
@@ -114,17 +106,6 @@ SEARCH_RULE_TOOLS = ('Questions about specific facts (events, results, winners, 
                      'knowledge (definitions, maths, how things work, jokes).')
 SEARCH_RULE_OFF = 'Always leave "search" empty.'
 SEARCH_RULE_TOOLS_OFF = 'Answer from what you know; you cannot search the web.'
-
-ANSWER_FROM_RESULTS = """\
-The user asked a voice assistant: "{question}"
-
-Web search results:
-{results}
-
-Answer the question using ONLY these results. Answer exactly what was asked (mind \
-the year or name in the question), in 1 to 2 short spoken sentences, plain text. \
-If the results don't contain the answer, say you couldn't find it. Reply with JSON: \
-{{"say": "<answer>"}}"""
 
 GROUNDED_SYSTEM = """\
 You are {name}, a desktop voice assistant. Now: {now}.{facts}
@@ -236,84 +217,6 @@ def _post(url: str, body: dict, headers: dict, timeout: float) -> dict:
 # ============================================================================
 # Backends: chat(messages, json_mode) -> assistant message dict
 # ============================================================================
-class OllamaBackend:
-    name = "ollama"
-
-    def __init__(self, model: str = OLLAMA_MODEL, url: str = OLLAMA_URL, timeout_s: float = 90):
-        self.model, self.url, self.timeout_s = model, url.rstrip("/"), timeout_s
-
-    def available(self) -> bool:
-        try:
-            data = net.get_json(f"{self.url}/api/tags", timeout=2)
-            names = {m["name"] for m in data.get("models", [])}
-            return self.model in names or f"{self.model}:latest" in names
-        except (OSError, ValueError, urllib.error.URLError):
-            return False
-
-    def warm_up(self) -> None:
-        """Load the model into memory so the first real request is fast."""
-        try:
-            _post(f"{self.url}/api/generate", {"model": self.model, "keep_alive": "30m"}, {}, 120)
-        except (OSError, ValueError, urllib.error.URLError):
-            pass
-
-    def chat(self, messages: list[dict], json_mode: bool = True) -> dict:
-        msgs = [dict(m) for m in messages]
-        for m in msgs:
-            m.pop("reasoning_details", None)
-        body = {"model": self.model, "messages": msgs, "stream": False, "keep_alive": "30m",
-                "options": {"temperature": 0.2, "num_ctx": 8192}}
-        if json_mode:
-            body["format"] = "json"
-        try:
-            data = _post(f"{self.url}/api/chat", body, {}, self.timeout_s)
-        except urllib.error.HTTPError as e:
-            if e.code == 404:
-                raise AIError(f"the local model {self.model} isn't installed. Run: ollama pull {self.model}") from e
-            raise AIError(f"the local AI returned an error ({e.code})") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise AIError("the local AI isn't running. Start Ollama") from e
-        return data.get("message") or {}
-
-
-class OpenRouterBackend:
-    name = "openrouter"
-    model = OPENROUTER_MODEL
-
-    def __init__(self, api_key: str, reasoning: bool = True, timeout_s: float = 45):
-        if not api_key:
-            raise AIError("no OpenRouter API key configured")
-        self.api_key, self.reasoning, self.timeout_s = api_key, reasoning, timeout_s
-
-    def available(self) -> bool:
-        return bool(self.api_key)
-
-    def warm_up(self) -> None:
-        net.warm(OPENROUTER_URL)
-
-    def chat(self, messages: list[dict], json_mode: bool = True) -> dict:
-        body = {"model": OPENROUTER_MODEL, "messages": messages, "reasoning": {"enabled": self.reasoning}}
-        if json_mode:
-            body["response_format"] = {"type": "json_object"}
-        try:
-            data = _post(OPENROUTER_URL, body, {"Authorization": f"Bearer {self.api_key}",
-                                                "X-Title": "VoiceOS"}, self.timeout_s)
-        except urllib.error.HTTPError as e:
-            if e.code == 429:
-                raise AIError("my free AI requests for today are used up") from e
-            if e.code in (401, 403):
-                raise AIError("the AI key was rejected, check it in your config") from e
-            raise AIError(f"the AI service returned an error ({e.code})") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise AIError("I couldn't reach the AI service") from e
-        if "error" in data:
-            raise AIError(f"the AI service returned an error: {data['error'].get('message', '')}")
-        try:
-            return data["choices"][0]["message"]
-        except (KeyError, IndexError) as e:
-            raise AIError("the AI service sent an empty answer") from e
-
-
 # Commands the AI can run, as Gemini function declarations. Each call is turned back
 # into a plain command sentence ("open Mail"), so the normal parser stays the gate.
 ACTION_TOOLS = [
@@ -579,16 +482,14 @@ class GeminiBackend:
 # ============================================================================
 class AIClient:
     def __init__(self, backend, history_turns: int = 6, web_search: bool = True,
-                 name: str = "Jarvis", search_fn=None, facts_fn: Callable[[], list[str]] | None = None):
+                 name: str = "Jarvis", facts_fn: Callable[[], list[str]] | None = None):
         self.backend = backend
         self.history_turns = history_turns
         self.web_search = web_search
         self.name = name
-        self.search_fn = search_fn  # query -> compact text; injected to keep this module offline-testable
         self.facts_fn = facts_fn or (lambda: [])  # things the user asked to be remembered
         self.history: list[dict] = []  # past user/assistant messages, for follow-ups
         self.on_search = lambda query: None  # UI hook
-        self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="ai-search")
 
     # --- capabilities ------------------------------------------------------------------
     @property
@@ -597,7 +498,7 @@ class AIClient:
 
     @property
     def can_search(self) -> bool:
-        return self.grounded or bool(self.web_search and self.search_fn)
+        return self.grounded
 
     @property
     def uses_tools(self) -> bool:
@@ -651,7 +552,7 @@ class AIClient:
 
     # --- answering with the web ------------------------------------------------------
     def _lookup(self, question: str, query: str, audio: bytes | None = None,
-                on_sentence: Callable[[str], None] | None = None, prefetched=None) -> dict:
+                on_sentence: Callable[[str], None] | None = None) -> dict:
         """Answer a question from the web. Returns {"say", "spoken"}."""
         self.on_search(query)
         if self.grounded:
@@ -673,17 +574,7 @@ class AIClient:
                 return {"say": " ".join(said), "spoken": bool(said)}
             return {"say": self.backend.chat_grounded(system, prompt, audio, history), "spoken": False}
 
-        results = None
-        if prefetched is not None:
-            try:
-                results = prefetched.result(timeout=10)
-            except Exception:
-                results = None
-        if results is None:
-            results = self.search_fn(query)
-        message = self.backend.chat([{"role": "user", "content": ANSWER_FROM_RESULTS.format(
-            question=question, results=results or "(no results found)")}])
-        return {"say": self._parse_reply(message.get("content"))["say"], "spoken": False}
+        raise AIError("web search isn't available")
 
     # --- main entry ---------------------------------------------------------------------
     def plan(self, text: str, apps: list[str], running: list[str],
@@ -704,12 +595,7 @@ class AIClient:
             self._remember(user, {"content": self._turn_text(reply)})
             return reply
 
-        # 2. Without grounding, start a likely search now so it runs while the model plans.
-        prefetched = None
-        if not self.grounded and self.can_search and _NEEDS_LOOKUP.search(text):
-            prefetched = self._pool.submit(self.search_fn, text)
-
-        # 3. Ask the model what to do.
+        # 2. Ask the model what to do.
         hear = audio if (audio and self.hears_audio) else None
         content = text + (AUDIO_NOTE.format(text=text) if hear else "")
         if self.uses_tools:
@@ -737,14 +623,12 @@ class AIClient:
         if self.can_search and not reply["search"] and not reply["actions"] and _NEEDS_LOOKUP.search(text):
             reply["search"] = text  # answered a time-sensitive question from memory: check it
 
-        # 4. The model asked for a web search: answer from the results.
+        # 3. The model asked for a web search: answer from Google.
         if reply["search"] and self.can_search:
-            answer = self._lookup(text, reply["search"], audio, on_sentence, prefetched)
+            answer = self._lookup(text, reply["search"], audio, on_sentence)
             reply = {"say": answer["say"], "actions": reply["actions"], "search": "", "searched": True,
                      "spoken": answer["spoken"]}
             message = {"content": self._turn_text(reply)}
-        elif prefetched is not None:
-            prefetched.cancel()
 
         self._remember(user, message)
         return reply
@@ -757,11 +641,8 @@ class AIClient:
         return json.dumps({"say": reply["say"], "actions": reply["actions"]})
 
     def _remember(self, user: dict, message: dict) -> None:
-        # Keep the turn (reasoning_details passed back unmodified, as OpenRouter wants)
-        # for follow-ups like "close it again".
+        # Keep the turn for follow-ups like "close it again".
         assistant = {"role": "assistant", "content": message.get("content") or ""}
-        if message.get("reasoning_details"):
-            assistant["reasoning_details"] = message["reasoning_details"]
         self.history = (self.history + [user, assistant])[-2 * self.history_turns:]
 
     def describe(self, question: str, context: str, image_png: bytes | None = None) -> str:
@@ -785,33 +666,12 @@ class AIClient:
         return re.sub(r"[*#`]", "", (message.get("content") or "").strip())
 
 
-def api_key_from(config_key: str = "") -> str:
-    return keys.get("openrouter", config_key)
-
-
 def gemini_key_from(config_key: str = "") -> str:
     return keys.get("gemini", config_key)
 
 
-PROVIDERS = ("gemini", "ollama", "openrouter")
-
-
-def make_backend(provider: str, *, ollama_model: str = OLLAMA_MODEL, ollama_url: str = OLLAMA_URL,
-                 openrouter_key: str = "", reasoning: bool = True, gemini_key: str = "",
-                 gemini_model: str = GEMINI_MODEL, gemini_thinking: bool = False,
-                 gemini_tools: bool = True, gemini_audio: bool = True):
-    """Pick the configured backend; fall back to the others if it isn't usable
-    (for example Gemini before its API key has been added)."""
-    def build(name):
-        if name == "gemini":
-            return GeminiBackend(gemini_key, gemini_model, gemini_thinking, gemini_tools, gemini_audio)
-        if name == "ollama":
-            return OllamaBackend(ollama_model, ollama_url)
-        return OpenRouterBackend(openrouter_key, reasoning) if openrouter_key else None
-
-    order = [provider] + [p for p in PROVIDERS if p != provider] if provider in PROVIDERS else list(PROVIDERS)
-    for name in order:
-        backend = build(name)
-        if backend is not None and backend.available():
-            return backend
-    return None
+def make_backend(gemini_key: str = "", gemini_model: str = GEMINI_MODEL, gemini_thinking: bool = False,
+                 gemini_tools: bool = True, gemini_audio: bool = True) -> GeminiBackend | None:
+    """The Gemini backend, or None while there's no API key."""
+    backend = GeminiBackend(gemini_key, gemini_model, gemini_thinking, gemini_tools, gemini_audio)
+    return backend if backend.available() else None

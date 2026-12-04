@@ -96,30 +96,12 @@ def _check_ai(r: Report, cfg) -> None:
         except urllib.error.HTTPError as e:
             what = {400: "the key is invalid", 403: "the key was rejected",
                     404: f"model {cfg.ai_gemini_model} not found (check gemini_model)"}.get(e.code, f"HTTP {e.code}")
-            r.line(FAIL if cfg.ai_provider == "gemini" else WARN, "Gemini", what)
+            r.line(FAIL, "Gemini", what)
         except OSError as e:
             r.line(WARN, "Gemini", f"couldn't reach Google: {e}")
     else:
-        mark = WARN if cfg.ai_provider == "gemini" else OK
-        r.line(mark, "Gemini", "no API key yet (optional). Get one at https://aistudio.google.com/apikey and run: "
-               "python -m voiceos --set-key gemini")
-    ollama = ai_mod.OllamaBackend(cfg.ai_ollama_model, cfg.ai_ollama_url)
-    if ollama.available():
-        r.line(OK, "Ollama", f"running with {cfg.ai_ollama_model}")
-    else:
-        r.line(WARN if cfg.ai_provider == "ollama" else OK, "Ollama",
-               f"not running or {cfg.ai_ollama_model} not pulled (optional)")
-    if ai_mod.api_key_from(cfg.ai_api_key):
-        r.line(OK, "OpenRouter", "key set")
-    backend = ai_mod.make_backend(
-        cfg.ai_provider, ollama_model=cfg.ai_ollama_model, ollama_url=cfg.ai_ollama_url,
-        openrouter_key=ai_mod.api_key_from(cfg.ai_api_key), gemini_key=gemini_key,
-        gemini_model=cfg.ai_gemini_model)
-    if backend:
-        r.line(OK, "AI in use", f"{backend.name}" + ("" if backend.name == cfg.ai_provider
-                                                    else f" (instead of {cfg.ai_provider})"))
-    else:
-        r.line(FAIL, "AI in use", "none available: add a Gemini key, start Ollama, or add an OpenRouter key")
+        r.line(WARN, "Gemini", "no API key yet, so the AI is off. Get one at https://aistudio.google.com/apikey "
+               f"and put it in gemini_api_key under [ai] in {config_mod.CONFIG_PATH}")
 
 
 def _check_web(r: Report) -> None:

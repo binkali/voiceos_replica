@@ -13,7 +13,6 @@ import os
 SERVICE = "voiceos"
 ENV_VARS = {
     "gemini": ("GEMINI_API_KEY", "GOOGLE_API_KEY"),
-    "openrouter": ("OPENROUTER_API_KEY",),
     "elevenlabs": ("ELEVENLABS_API_KEY",),
 }
 NAMES = tuple(ENV_VARS)

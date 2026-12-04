@@ -45,16 +45,10 @@ instant_refresh_minutes = 30
 # It is only asked when you used the wake word or the hotkey, never for background talk.
 [ai]
 enabled = true
-provider = "ollama"            # "gemini": Google Gemini with an API key (fastest, answers with live
-                               #           Google Search results, can see and hear; see below)
-                               # "ollama": local model, free and unlimited (https://ollama.com)
-                               # "openrouter": OpenRouter's free online model (50 requests/day)
-                               # If the chosen one isn't available (e.g. no Gemini key yet), the
-                               # others are tried in turn.
-
-# Gemini. Get a free key at https://aistudio.google.com/apikey and put it here, or set the
-# GEMINI_API_KEY environment variable, or run `python -m voiceos --set-key gemini` to keep it
-# in your keychain. Then set provider = "gemini" and say "reload config".
+# Google Gemini. Get a free key at https://aistudio.google.com/apikey and paste it here
+# (or set the GEMINI_API_KEY environment variable, or run `python -m voiceos --set-key gemini`
+# to keep it in your keychain), then say "reload config". Without a key the AI is off;
+# the built-in commands and quick answers still work.
 gemini_api_key = ""
 gemini_model = "gemini-2.5-flash"   # or "gemini-2.5-flash-lite" (even faster), or a newer model
 gemini_thinking = false        # true: smarter on hard questions but slower
@@ -62,17 +56,13 @@ gemini_function_calling = true # Gemini runs commands through function calls (mo
 gemini_audio = true            # send the recording too, so misheard words don't matter
 gemini_vision = true           # "what is this" also sends a screenshot of the spot (macOS asks
                                # for Screen Recording permission)
-
-ollama_model = "gemma3:4b"     # install with: ollama pull gemma3:4b
-ollama_url = "http://localhost:11434"
-web_search = true              # let the AI look things up on the web (no key needed)
-api_key = ""                   # OpenRouter key (also used as a fallback if Ollama isn't running)
-reasoning = true               # OpenRouter only: smarter but a few seconds slower
+web_search = true              # let Gemini answer with live Google Search results
 
 # Voice for spoken replies
 [speech]
 provider = "system"            # "system": built-in OS voice; "elevenlabs": natural voice
-elevenlabs_api_key = ""        # or set the ELEVENLABS_API_KEY environment variable
+elevenlabs_api_key = ""        # ElevenLabs key (elevenlabs.io → Profile → API keys), or set the
+                               # ELEVENLABS_API_KEY variable, or: python -m voiceos --set-key elevenlabs
 # elevenlabs_voice = "JBFqnCBsd6RMkjVDRZzb"   # voice ID from elevenlabs.io (default: George)
 # elevenlabs_model = "eleven_flash_v2_5"
 

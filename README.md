@@ -1,14 +1,10 @@
 # VoiceOS
 
-A voice assistant for **macOS** and **Windows**. It opens and closes apps, opens websites, searches the web, and controls volume, brightness, music, screenshots, screen lock and sleep. You can add your own commands. It also has an AI (Google Gemini with an API key, or a local model) that answers questions from live web results, answers prepared at startup, instant maths/conversions/world time/weather, timers and reminders, a memory for facts about you, clipboard and web-page summaries, dictation, a natural ElevenLabs voice, and "what is this?" for whatever the mouse points at. It can run fully offline.
+A voice assistant for **macOS** and **Windows**. It opens and closes apps, opens websites, searches the web, and controls volume, brightness, music, screenshots, screen lock and sleep. You can add your own commands. It also has an AI (Google Gemini, with just an API key) that answers questions from live Google results, answers prepared at startup, instant maths/conversions/world time/weather, timers and reminders, a memory for facts about you, clipboard and web-page summaries, dictation, a natural ElevenLabs voice, and "what is this?" for whatever the mouse points at. Without a key, the commands and quick answers still work.
 
 ## Setup
 
-Requires Python 3.10+. For the local AI, install [Ollama](https://ollama.com) and the model:
-```bash
-brew install ollama && brew services start ollama      # Windows: installer from ollama.com
-ollama pull gemma3:4b                                   # ~3.3 GB
-```
+Requires Python 3.10+. For the AI you only need a free Gemini API key (see [Gemini](#gemini-api-key)).
 
 **macOS**
 ```bash
@@ -55,14 +51,14 @@ The hotkey (**Ctrl+Alt+Space** by default) works in every mode and skips the wak
 
 ## Gemini (API key)
 
-Gemini is the fastest and smartest backend. **You can add the key at any time.** Until there is one, VoiceOS uses Ollama or OpenRouter and prints how to add it.
+The AI is Google Gemini; all it needs is an API key. **You can add the key at any time.** Until there is one, the AI is off (commands and quick answers still work) and VoiceOS prints how to add it.
 
 1. Get a free key at <https://aistudio.google.com/apikey>.
 2. Put it in **one** of these places:
    - `gemini_api_key = "…"` under `[ai]` in `~/.voiceos/config.toml`
    - the `GEMINI_API_KEY` environment variable
    - your OS keychain: `python -m voiceos --set-key gemini` (asks for the key; needs `pip install keyring`)
-3. Set `provider = "gemini"` under `[ai]` (or pick **AI → Gemini** in the tray menu), then say "reload config".
+3. Say "reload config" (or restart VoiceOS).
 
 What Gemini adds:
 - **Answers with Google Search in one request.** Questions skip the planning step and go straight to Gemini's built-in Google Search grounding. The answer is **streamed**, so the first sentence is spoken while the rest is still being written (typically about 1–2 s to the first word).
@@ -73,24 +69,18 @@ What Gemini adds:
 
 ## AI fallback
 
-When the built-in commands don't understand you, an AI takes over:
+When the built-in commands don't understand you, Gemini takes over:
 - "**Jarvis**, open my email and look for cheap flights to Rome" → opens Mail and searches Google
 - "open something I can write notes in" → opens Notes
 - "who won the World Cup final?" → searches the web and speaks a short answer
 
-| Provider | |
-|---|---|
-| `gemini` | Google Gemini with an API key (see above). About 1–2 s, with live Google Search results. |
-| `ollama` (default) | Local model (`gemma3:4b`): free, unlimited, private. About 1 s per reply on Apple Silicon, plus 2–5 s when it searches the web. |
-| `openrouter` | OpenRouter's free `~recursive/flint-latest:free` (50 requests/day, 5–10 s). Also used automatically if Ollama isn't running and a key is set. |
-
-- **Web search:** the AI looks up facts that change or are easy to get wrong (results, winners, prices, populations, current office holders, anything with a year). It uses free web search without a key, falling back to Wikipedia's article intros. The answer is then written from those results alone, in a short separate request, so even the small local model stays accurate.
+- **Web search:** Gemini answers questions with its built-in Google Search, in the same request (`web_search`).
 - **When it's used:** only when the built-in commands fail, and only when you clearly spoke to the assistant (wake word, hotkey or typed). Several plain commands joined with "and" ("open YouTube and play lofi, then turn the volume down") run directly without the AI.
-- **Fast answers:** questions about facts go straight to a web-backed answer without a planning request. Without Gemini, the web search starts while the model is still thinking. Search sources race each other with short timeouts, and connections to the AI are kept open between requests. "Let me check." is spoken at once while it looks something up (`filler_phrase`).
+- **Fast answers:** questions go straight to a Google-backed answer without a planning request, and the connection to Gemini is kept open between requests. "Let me check." is spoken at once while it looks something up (`filler_phrase`).
 - **Repeated questions:** answers are cached for a time that depends on the question: scores, prices and anything about "now" for 2 minutes, dated facts for 15 minutes, general knowledge for a day.
 - **Risky actions:** if the AI wants to lock, sleep or force quit and you didn't say so yourself, it asks "Should I…?" first and listens for yes or no (`confirm_risky`).
 - **What it can do:** the AI can't do anything you couldn't do by voice. It answers with plain commands ("open Notes", "search for X on google"), and the normal command handler runs them. It can't run shell commands, and it can't stop or reconfigure the assistant.
-- **Settings:** under `[ai]` in the config (`provider`, `gemini_*`, `ollama_model`, `web_search`, `api_key`), `--ai gemini|ollama|openrouter|off`, or the tray menu's **AI** submenu.
+- **Settings:** under `[ai]` in the config (`gemini_*`, `web_search`, `enabled`), `--ai gemini|off`, or **AI → Use Gemini** in the tray menu.
 
 ## Quick answers (no AI)
 
@@ -146,7 +136,7 @@ Works in Firefox, Safari and Chromium browsers (and native apps, for the element
 
 ## Voice
 
-Replies are spoken by **ElevenLabs** (`[speech] provider = "elevenlabs"` plus `elevenlabs_api_key`, or `--tts elevenlabs`) or by the built-in OS voice (`"system"`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
+Replies are spoken by **ElevenLabs** (`[speech] provider = "elevenlabs"` plus your key in `elevenlabs_api_key` under `[speech]` in `~/.voiceos/config.toml`, the `ELEVENLABS_API_KEY` variable, or `python -m voiceos --set-key elevenlabs`; or `--tts elevenlabs`) or by the built-in OS voice (`"system"`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
 
 ## Commands
 
@@ -203,8 +193,8 @@ An action is anything you could say to the assistant, or `shell: …`, `wait: <s
 --whisper-model NAME
 --lang de-DE           recognition language
 --voice NAME           system TTS voice (macOS: `say -v ?`)
---ai gemini|ollama|openrouter|off
---set-key gemini       save an API key in the OS keychain (also: openrouter, elevenlabs)
+--ai gemini|off
+--set-key gemini       save an API key in the OS keychain (also: elevenlabs)
 --doctor               check microphone, permissions, AI keys and web access
 --timings              print how long each step of a reply took
 --tts elevenlabs|system
@@ -220,7 +210,7 @@ An action is anything you could say to the assistant, or `shell: …`, `wait: <s
 - `voiceos/stt.py`: Google and Whisper engines
 - `voiceos/commands.py`: sentence → intent (pure regex, unit-tested)
 - `voiceos/assistant.py`: runs intents and custom commands, and hands everything else to the AI
-- `voiceos/ai.py`: AI fallback (Gemini / Ollama / OpenRouter backends, grounded and streamed answers, web-search step)
+- `voiceos/ai.py`: the Gemini AI (grounded and streamed answers, function calling, audio, vision)
 - `voiceos/net.py`: keep-alive HTTP connections and server-sent-event streaming
 - `voiceos/keys.py`: API keys from environment variables, config or the OS keychain
 - `voiceos/quick.py`: answers without AI (maths, units, currency, world time, weather, Wikipedia)
