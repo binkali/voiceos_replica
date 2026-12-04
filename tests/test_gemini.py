@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import io
 import json
 import unittest
@@ -32,6 +33,10 @@ class GeminiRequestTests(unittest.TestCase):
         patcher = mock.patch.object(ai_mod, "_post", side_effect=fake_post)
         patcher.start()
         self.addCleanup(patcher.stop)
+        # "auto" model: pretend Google offers 2.5 Flash
+        picker = mock.patch.object(ai_mod, "pick_model", return_value="gemini-2.5-flash")
+        self.picked = picker.start()
+        self.addCleanup(picker.stop)
 
     def test_messages_become_gemini_contents(self):
         b = ai_mod.GeminiBackend("key-123", "gemini-2.5-flash", function_calling=False)
@@ -53,7 +58,8 @@ class GeminiRequestTests(unittest.TestCase):
         self.assertEqual(body["generationConfig"]["thinkingConfig"], {"thinkingBudget": 0})
 
     def test_errors_are_spoken_sentences(self):
-        b = ai_mod.GeminiBackend("k")
+        b = ai_mod.GeminiBackend("k", "gemini-2.5-flash")
+        self.picked.side_effect = ai_mod.AIError("no other model")  # a 404 can't be healed here
         for code, words in ((429, "used up"), (403, "rejected"), (404, "wasn't found")):
             self.replies = [http_error(code)]
             with self.assertRaises(ai_mod.AIError) as ctx:
@@ -76,6 +82,30 @@ class GeminiRequestTests(unittest.TestCase):
         self.assertEqual(b.chat([{"role": "user", "content": "x"}], json_mode=False)["content"], "ok")
         self.assertIn("thinkingConfig", self.sent[0]["body"]["generationConfig"])
         self.assertNotIn("thinkingConfig", self.sent[1]["body"]["generationConfig"])
+
+    def test_auto_model_is_chosen_on_the_first_request_not_at_start(self):
+        b = ai_mod.GeminiBackend("k")
+        self.assertEqual(b.model, "auto")
+        self.picked.assert_not_called()  # no network while starting up
+        self.replies = [gemini_reply("ok")]
+        b.chat([{"role": "user", "content": "x"}], json_mode=False)
+        self.assertTrue(self.sent[0]["url"].endswith("models/gemini-2.5-flash:generateContent"))
+        self.assertEqual(b.model, "gemini-2.5-flash")
+
+    def test_retired_model_is_replaced_once(self):
+        b = ai_mod.GeminiBackend("k", "gemini-1.5-flash")
+        self.picked.return_value = "gemini-3-flash"
+        self.replies = [http_error(404, "models/gemini-1.5-flash is not found"), gemini_reply("ok")]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(b.chat([{"role": "user", "content": "x"}], json_mode=False)["content"], "ok")
+        self.assertIn("isn't available any more; using gemini-3-flash", out.getvalue())
+        self.assertTrue(self.sent[1]["url"].endswith("models/gemini-3-flash:generateContent"))
+        self.assertEqual(self.sent[1]["body"]["generationConfig"]["thinkingConfig"], {"thinkingLevel": "low"})
+        # a second "not found" is reported, not retried forever
+        self.replies = [http_error(404)]
+        with self.assertRaisesRegex(ai_mod.AIError, "wasn't found"):
+            b.chat([{"role": "user", "content": "x"}])
+        self.assertEqual(len(self.sent), 3)
 
     def test_bad_key_keeps_the_thinking_setting(self):
         b = ai_mod.GeminiBackend("k", "gemini-2.5-flash")
@@ -166,13 +196,80 @@ class GeminiRequestTests(unittest.TestCase):
         self.assertEqual(parts[1]["inline_data"]["mime_type"], "image/png")
 
 
+class ModelChoiceTests(unittest.TestCase):
+    MODELS = [{"name": f"models/{n}", "supportedGenerationMethods": methods} for n, methods in [
+        ("gemini-2.5-flash", ["generateContent"]), ("gemini-3-flash", ["generateContent"]),
+        ("gemini-3.1-flash-lite", ["generateContent"]), ("gemini-3.5-flash-preview-09", ["generateContent"]),
+        ("gemini-flash-latest", ["generateContent"]), ("gemini-embedding-001", ["embedContent"]),
+        ("gemini-3-flash-tts", ["generateContent"]), ("gemini-3-pro", ["generateContent"])]]
+
+    def setUp(self):
+        ai_mod._model_cache.clear()
+        self.addCleanup(ai_mod._model_cache.clear)
+
+    def test_newest_stable_flash_first(self):
+        ranked = ai_mod.rank_models(self.MODELS)
+        self.assertEqual(ranked[:3], ["gemini-3-flash", "gemini-2.5-flash", "gemini-flash-latest"])
+        self.assertNotIn("gemini-embedding-001", ranked)
+        self.assertNotIn("gemini-3-flash-tts", ranked)
+
+    def test_pick_asks_google_once(self):
+        with mock.patch.object(ai_mod.net, "get_json", return_value={"models": self.MODELS}) as get:
+            self.assertEqual(ai_mod.pick_model("k"), "gemini-3-flash")
+            self.assertEqual(ai_mod.pick_model("k", exclude=("gemini-3-flash",)), "gemini-2.5-flash")
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual(get.call_args[0][1], {"x-goog-api-key": "k"})
+
+    def test_pick_errors(self):
+        with mock.patch.object(ai_mod.net, "get_json", side_effect=http_error(400, "API key not valid")):
+            with self.assertRaisesRegex(ai_mod.AIError, "key was rejected"):
+                ai_mod.pick_model("bad")
+        with mock.patch.object(ai_mod.net, "get_json", return_value={"models": []}):
+            with self.assertRaisesRegex(ai_mod.AIError, "can't use any model"):
+                ai_mod.pick_model("empty")
+
+
+class DoctorTests(unittest.TestCase):
+    def run_check(self, chat=None, switched=False, error=None):
+        from voiceos import doctor
+        from voiceos.config import Config
+
+        class FakeBackend:
+            def __init__(self, key, model, function_calling=True):
+                self.model, self._switched = ("gemini-3-flash" if model == "auto" else model), switched
+
+            def chat(self, messages, json_mode=True):
+                if error:
+                    raise error
+                return {"content": "OK"}
+        r = doctor.Report()
+        out = io.StringIO()
+        with mock.patch.object(ai_mod, "GeminiBackend", FakeBackend), contextlib.redirect_stdout(out):
+            doctor._check_ai(r, Config(ai_gemini_key="k"))
+        return r, out.getvalue()
+
+    def test_real_answer(self):
+        r, out = self.run_check()
+        self.assertIn("answers with model gemini-3-flash", out)
+        self.assertEqual(r.failed, 0)
+
+    def test_retired_model_is_a_warning(self):
+        r, out = self.run_check(switched=True)
+        self.assertIn('Set gemini_model = "auto"', out)
+
+    def test_failure(self):
+        r, out = self.run_check(error=ai_mod.AIError("the Gemini key was rejected"))
+        self.assertIn("key was rejected", out)
+        self.assertEqual(r.failed, 1)
+
+
 class GeminiStreamingTests(unittest.TestCase):
     def test_sentences_are_spoken_as_they_arrive(self):
         events = [gemini_reply("Spain won the World"), gemini_reply(" Cup final in 2023 [1]. They beat"),
                   gemini_reply(" England one nil.")]
         heard = []
         with mock.patch.object(ai_mod.net, "stream_sse", return_value=iter(events)) as stream:
-            c = ai_mod.AIClient(ai_mod.GeminiBackend("k"))
+            c = ai_mod.AIClient(ai_mod.GeminiBackend("k", "gemini-2.5-flash"))
             reply = c.plan("who won the women's world cup", [], [], on_sentence=heard.append)
         self.assertEqual(heard, ["Spain won the World Cup final in 2023.", "They beat England one nil."])
         self.assertTrue(reply["spoken"])

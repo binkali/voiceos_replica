@@ -79,7 +79,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.mode, "wake")
         self.assertEqual(cfg.wake_words, ["jarvis", "big j", "sniper", "lj"])
         self.assertEqual(cfg.name, "Jarvis")
-        self.assertEqual(cfg.ai_gemini_model, "gemini-2.5-flash")
+        self.assertEqual(cfg.ai_gemini_model, "auto")
         self.assertEqual([e.source or e.query for e in cfg.instant], ["weather", "news"])
         self.assertGreaterEqual(len(cfg.commands), 3)
         self.assertEqual(cfg.app_aliases["editor"], "Visual Studio Code")

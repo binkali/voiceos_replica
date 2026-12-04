@@ -108,7 +108,7 @@ What Gemini adds:
 - **Function calling:** commands come back as typed function calls, not text to parse (`gemini_function_calling`).
 - **It hears you:** the recording is sent along with the transcript, so words Whisper misheard don't matter (`gemini_audio`).
 - **It sees:** "what is this?" also sends a screenshot of the spot under the mouse (`gemini_vision`; macOS asks for Screen Recording permission).
-- Settings: `gemini_model` (default `gemini-2.5-flash`; `gemini-2.5-flash-lite` is even faster) and `gemini_thinking` (smarter on hard questions, but slower).
+- Settings: `gemini_model` and `gemini_thinking` (smarter on hard questions, but slower). The default `gemini_model = "auto"` picks the newest stable Flash model your key may use. If a fixed model name stops working because Google retired it, VoiceOS switches to the best available model by itself and tells you. `--doctor` sends a real test request and shows which model answers.
 
 ## AI fallback
 

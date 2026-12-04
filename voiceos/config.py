@@ -61,7 +61,7 @@ class Config:
     ai_enabled: bool = True
     ai_web_search: bool = True
     ai_gemini_key: str = ""            # or GEMINI_API_KEY, or the OS keychain (--set-key gemini)
-    ai_gemini_model: str = "gemini-2.5-flash"
+    ai_gemini_model: str = "auto"      # "auto": newest stable Flash model the key may use
     ai_gemini_thinking: bool = False   # smarter but slower
     ai_gemini_function_calling: bool = True
     ai_gemini_audio: bool = True       # send the recording along, so misheard words don't matter

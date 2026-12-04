@@ -21,6 +21,7 @@ import io
 import json
 import platform
 import re
+import threading
 import urllib.error
 import wave
 from typing import Callable, Iterator
@@ -28,7 +29,7 @@ from typing import Callable, Iterator
 from . import keys, net
 
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "auto"   # "auto": the newest stable Flash model this API key may use
 
 _INTRO = """\
 You are the brain of a desktop voice assistant called {name} on {os_name}. The \
@@ -284,11 +285,62 @@ def call_to_command(name: str, args: dict) -> tuple[str, str]:
     return "action", ""
 
 
+# ============================================================================
+# Choosing a Gemini model
+# ============================================================================
+_SKIP_MODEL = re.compile(r"lite|preview|exp|tts|image|live|audio|embed|thinking|learnlm|8b|robotics|computer", re.I)
+_model_cache: dict[str, list[str]] = {}
+_model_lock = threading.Lock()
+
+
+def _version(name: str) -> tuple:
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?-flash", name)
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+
+def rank_models(models: list[dict]) -> list[str]:
+    """Model names from a ListModels answer, best first: stable numbered Flash models
+    (newest version first), then the gemini-flash-latest alias, then any other model
+    that can answer."""
+    usable = [m["name"].removeprefix("models/") for m in models
+              if "generateContent" in (m.get("supportedGenerationMethods") or []) and m.get("name")]
+    stable = sorted((n for n in usable if _version(n) > (0, 0) and not _SKIP_MODEL.search(n)),
+                    key=lambda n: (_version(n), -len(n)), reverse=True)
+    alias = [n for n in usable if n == "gemini-flash-latest"]
+    rest = sorted((n for n in usable if "flash" in n and n not in stable and n not in alias
+                   and not re.search(r"tts|image|live|audio|embed", n)),
+                  key=lambda n: (_version(n), -len(n)), reverse=True)
+    return stable + alias + rest
+
+
+def pick_model(api_key: str, exclude: tuple[str, ...] = ()) -> str:
+    """The best Gemini model this key may use (asked from Google once, then remembered)."""
+    with _model_lock:
+        ranked = _model_cache.get(api_key)
+    if ranked is None:
+        try:
+            data = net.get_json(GEMINI_BASE.rstrip("/") + "?pageSize=1000", {"x-goog-api-key": api_key}, timeout=10)
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403):
+                raise AIError("the Gemini key was rejected, check it in your config") from e
+            raise AIError(f"Gemini returned an error ({e.code}) when listing models") from e
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            raise AIError("I couldn't reach Gemini") from e
+        ranked = rank_models(data.get("models") or [])
+        with _model_lock:
+            _model_cache[api_key] = ranked
+    for name in ranked:
+        if name not in exclude:
+            return name
+    raise AIError("this Gemini key can't use any model that answers questions")
+
+
 class GeminiBackend:
     """Google Gemini through the REST API with an API key (aistudio.google.com/apikey).
 
-    Without a key it reports itself unavailable, so VoiceOS falls back to another
-    backend until a key is added."""
+    model "auto" picks the newest stable Flash model the key may use, on the first
+    request. If a fixed model stops answering (Google retires old models), the
+    backend switches to the best available one once and says so."""
     name = "gemini"
     supports_audio = True
 
@@ -301,12 +353,44 @@ class GeminiBackend:
         self.supports_audio = audio_input
         self.timeout_s = timeout_s
         self._thinking_config_ok = True  # cleared if the model rejects the thinking setting
+        self.configured_model = self.model  # what the config asked for ("auto" or a name)
+        self._switched = False              # already replaced a model that wasn't found
 
     def available(self) -> bool:
         return bool(self.api_key)
 
     def warm_up(self) -> None:
         net.warm(GEMINI_BASE)
+        try:
+            self._ensure_model()  # choose the model now, so the first question doesn't wait for it
+        except AIError:
+            pass
+
+    def _ensure_model(self) -> None:
+        if self.model == "auto" and self.api_key:
+            self.model = pick_model(self.api_key)
+            print(f"Gemini model: {self.model}")
+
+    def _switch_model(self, body: dict | None) -> bool:
+        """The model wasn't found: move to the best available one (once). Returns True if switched."""
+        if self._switched:
+            return False
+        self._switched = True
+        try:
+            new = pick_model(self.api_key, exclude=(self.model,))
+        except AIError:
+            return False
+        print(f"⚠️  The Gemini model {self.model} isn't available any more; using {new} instead. "
+              "Set gemini_model = \"auto\" (or this name) in your config to make it stick.")
+        self.model = new
+        self._thinking_config_ok = True
+        if body is not None:
+            gc = body.setdefault("generationConfig", {})
+            gc.pop("thinkingConfig", None)
+            thinking = self._thinking_config()
+            if thinking:
+                gc["thinkingConfig"] = thinking
+        return True
 
     # --- request building --------------------------------------------------------
     @staticmethod
@@ -328,19 +412,28 @@ class GeminiBackend:
         cfg: dict = {"temperature": 0.2, "maxOutputTokens": max_tokens}
         if json_mode:
             cfg["responseMimeType"] = "application/json"
-        if self._thinking_config_ok:
-            if self.model.startswith("gemini-2.5"):
-                if not self.thinking and "pro" not in self.model:
-                    cfg["thinkingConfig"] = {"thinkingBudget": 0}  # thinking is the biggest delay
-                    # thinking tokens count toward maxOutputTokens otherwise
-            elif self.model.startswith("gemini-3"):
-                cfg["thinkingConfig"] = {"thinkingLevel": "high" if self.thinking else "low"}
+        thinking = self._thinking_config()
+        if thinking:
+            cfg["thinkingConfig"] = thinking
         if self.thinking:
             cfg["maxOutputTokens"] = max_tokens + 4000
         return cfg
 
+    def _thinking_config(self) -> dict | None:
+        """Keep thinking short (it is the biggest delay), in the form this model family wants."""
+        if not self._thinking_config_ok:
+            return None
+        if self.model.startswith("gemini-2.5"):
+            if not self.thinking and "pro" not in self.model:
+                return {"thinkingBudget": 0}
+            return None
+        if re.match(r"gemini-[3-9]", self.model):
+            return {"thinkingLevel": "high" if self.thinking else "low"}
+        return None
+
     def _body(self, messages: list[dict], json_mode: bool, *, tools=None, audio: bytes | None = None,
               image: bytes | None = None, max_tokens: int = 500) -> dict:
+        self._ensure_model()
         system, contents = self._contents(messages)
         if not contents:
             contents = [{"role": "user", "parts": [{"text": ""}]}]
@@ -397,6 +490,8 @@ class GeminiBackend:
                 self._thinking_config_ok = False
                 body["generationConfig"].pop("thinkingConfig", None)
                 return self._send(body, method)
+            if e.code == 404 and self._switch_model(body):
+                return self._send(body, method)  # retired model: retry with the best available one
             raise self._error(e, detail) from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise self._error(e) from e
@@ -447,10 +542,10 @@ class GeminiBackend:
         """Like chat_grounded, but yields text as it is generated."""
         if not self.api_key:
             raise AIError("there's no Gemini API key yet. Add it to your config and say reload config")
-        url = f"{GEMINI_BASE}{self.model}:streamGenerateContent?alt=sse"
-        for attempt in (0, 1):
+        for attempt in (0, 1, 2):
             body = self._body(self._grounded_messages(system, question, history),
                               False, tools=[{"google_search": {}}], audio=audio, max_tokens=300)
+            url = f"{GEMINI_BASE}{self.model}:streamGenerateContent?alt=sse"
             yielded = False
             try:
                 for event in net.stream_sse(url, body, self._headers(), self.timeout_s):
@@ -465,9 +560,11 @@ class GeminiBackend:
                 return
             except urllib.error.HTTPError as e:
                 detail = self._detail(e)
-                if self._rejects_thinking(e, detail, body) and not yielded and attempt == 0:
+                if self._rejects_thinking(e, detail, body) and not yielded and attempt < 2:
                     self._thinking_config_ok = False  # model rejects the thinking setting: retry without
                     continue
+                if e.code == 404 and not yielded and attempt < 2 and self._switch_model(None):
+                    continue  # retired model: retry with the best available one
                 raise self._error(e, detail) from e
             except (urllib.error.URLError, TimeoutError, OSError) as e:
                 raise self._error(e) from e

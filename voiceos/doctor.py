@@ -4,11 +4,10 @@ from __future__ import annotations
 import platform
 import sys
 import time
-import urllib.error
 
 from . import ai as ai_mod
 from . import config as config_mod
-from . import keys, net
+from . import keys
 
 OK, WARN, FAIL = "✅", "⚠️ ", "❌"
 
@@ -89,16 +88,20 @@ def _check_ai(r: Report, cfg) -> None:
         return
     gemini_key = ai_mod.gemini_key_from(cfg.ai_gemini_key)
     if gemini_key:
+        # A real (tiny) request: only that shows whether the model still answers for this key.
+        backend = ai_mod.GeminiBackend(gemini_key, cfg.ai_gemini_model, function_calling=False)
         try:
             t0 = time.monotonic()
-            net.get_json(f"{ai_mod.GEMINI_BASE}{cfg.ai_gemini_model}", {"x-goog-api-key": gemini_key}, timeout=8)
-            r.line(OK, "Gemini", f"key works, model {cfg.ai_gemini_model} ({(time.monotonic() - t0) * 1000:.0f} ms)")
-        except urllib.error.HTTPError as e:
-            what = {400: "the key is invalid", 403: "the key was rejected",
-                    404: f"model {cfg.ai_gemini_model} not found (check gemini_model)"}.get(e.code, f"HTTP {e.code}")
-            r.line(FAIL, "Gemini", what)
-        except OSError as e:
-            r.line(WARN, "Gemini", f"couldn't reach Google: {e}")
+            reply = backend.chat([{"role": "user", "content": "Reply with just: OK"}], json_mode=False)
+            ms = (time.monotonic() - t0) * 1000
+            said = (reply.get("content") or "").strip()[:20]
+            if backend._switched:
+                r.line(WARN, "Gemini", f"model {cfg.ai_gemini_model} isn't available any more; VoiceOS uses "
+                       f"{backend.model} instead. Set gemini_model = \"auto\" in your config")
+            else:
+                r.line(OK, "Gemini", f"answers with model {backend.model} ({ms:.0f} ms, said {said!r})")
+        except ai_mod.AIError as e:
+            r.line(FAIL, "Gemini", str(e))
     else:
         r.line(WARN, "Gemini", "no API key yet, so the AI is off. Get one at https://aistudio.google.com/apikey "
                f"and put it in gemini_api_key under [ai] in {config_mod.CONFIG_PATH}")
