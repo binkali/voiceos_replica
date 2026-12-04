@@ -25,3 +25,10 @@ jobs:
       - name: Start-up check (text mode, no keys)
         shell: bash
         run: printf "what is 6 times 7\nset a timer for 1 minute\ngoodbye\n" | python -m voiceos --text --mute --dry-run
+      - name: Windows app list and PowerShell output (no thread crash)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -c "from voiceos.actions import apps, system; n = len(apps._win_installed()); print(n, 'apps'); assert n > 0; print(system._powershell('Write-Output ü').stdout.strip())" 2> err.txt
+          Get-Content err.txt
+          if ((Get-Item err.txt).Length -gt 0) { throw "something was printed to stderr" }

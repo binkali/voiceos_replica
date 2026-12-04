@@ -367,5 +367,46 @@ class NetTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 500)
 
 
+class WindowsOutputTests(unittest.TestCase):
+    def test_helper_output_is_read_as_utf8(self):
+        from voiceos.actions import apps, system
+        from voiceos.winsupport import PS_UTF8
+        for mod in (apps, system):
+            with mock.patch.object(mod.subprocess, "run") as run:
+                mod._run(["x"])
+            kw = run.call_args.kwargs
+            self.assertEqual((kw["encoding"], kw["errors"]), ("utf-8", "replace"))
+        with mock.patch.object(system.subprocess, "run") as run:
+            system._powershell("Get-Thing")
+        self.assertTrue(run.call_args.args[0][-1].startswith(PS_UTF8))
+
+    def test_bytes_from_a_german_windows_console_dont_crash(self):
+        import subprocess
+        import sys
+        from voiceos.actions import apps
+        code = "import sys; sys.stdout.buffer.write(bytes([0x81, 0x41]))"  # "ü" in code page 850
+        r = apps._run([sys.executable, "-c", code])
+        self.assertEqual(r.stdout, "\ufffdA")
+        self.assertIsInstance(r, subprocess.CompletedProcess)
+
+
+class VoiceChoiceTests(unittest.TestCase):
+    def test_auto_uses_elevenlabs_when_a_key_is_set(self):
+        self.assertEqual(speaker.choose_voice("auto", "k"), ("elevenlabs", ""))
+        self.assertEqual(speaker.choose_voice("auto", ""), ("system", ""))
+
+    def test_hints(self):
+        provider, hint = speaker.choose_voice("system", "k")
+        self.assertEqual(provider, "system")
+        self.assertIn('provider = "auto"', hint)
+        provider, hint = speaker.choose_voice("elevenlabs", "")
+        self.assertEqual(provider, "system")
+        self.assertIn("no ElevenLabs key", hint)
+        self.assertEqual(speaker.choose_voice("elevenlabs", "k"), ("elevenlabs", ""))
+
+    def test_default_is_auto(self):
+        self.assertEqual(Config().tts_provider, "auto")
+
+
 if __name__ == "__main__":
     unittest.main()

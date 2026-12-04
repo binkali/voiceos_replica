@@ -124,9 +124,12 @@ def _check_web(r: Report) -> None:
 
 
 def _check_rest(r: Report, cfg) -> None:
-    if cfg.tts_provider == "elevenlabs":
-        has = bool(keys.get("elevenlabs", cfg.elevenlabs_api_key))
-        r.line(OK if has else WARN, "ElevenLabs voice", "key set" if has else "no key: the system voice is used")
+    from .speaker import choose_voice
+    provider, hint = choose_voice(cfg.tts_provider, keys.get("elevenlabs", cfg.elevenlabs_api_key))
+    if hint:
+        r.line(WARN, "Voice", hint)
+    else:
+        r.line(OK, "Voice", "ElevenLabs (key set)" if provider == "elevenlabs" else "built-in system voice")
     r.line(OK if keys.has_keyring() else WARN, "Keychain storage for API keys",
            "available" if keys.has_keyring() else "optional: pip install keyring")
     try:

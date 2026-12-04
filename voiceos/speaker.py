@@ -33,6 +33,18 @@ CACHE_DIR = Path.home() / ".voiceos" / "tts_cache"
 CACHE_MAX_CHARS = 120
 
 
+def choose_voice(provider: str, eleven_key: str) -> tuple[str, str]:
+    """Which voice to use for the [speech] provider setting, plus a hint for the user (or "")."""
+    if provider == "auto":
+        return ("elevenlabs" if eleven_key else "system"), ""
+    if provider == "system" and eleven_key:
+        return "system", ('An ElevenLabs key is set, but [speech] provider = "system", so the built-in '
+                          'voice is used. Set provider = "auto" in your config to use ElevenLabs.')
+    if provider == "elevenlabs" and not eleven_key:
+        return "system", "[speech] provider = \"elevenlabs\", but there's no ElevenLabs key; using the built-in voice."
+    return provider, ""
+
+
 class Speaker:
     def __init__(self, enabled: bool = True, voice: str | None = None, provider: str = "system",
                  eleven_key: str = "", eleven_voice: str = "", eleven_model: str = ""):

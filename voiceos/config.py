@@ -66,7 +66,7 @@ class Config:
     ai_gemini_function_calling: bool = True
     ai_gemini_audio: bool = True       # send the recording along, so misheard words don't matter
     ai_gemini_vision: bool = True      # "what is this" also looks at a screenshot of the spot
-    tts_provider: str = "system"       # elevenlabs | system
+    tts_provider: str = "auto"         # auto (ElevenLabs when a key is set) | elevenlabs | system
     elevenlabs_api_key: str = ""       # or the ELEVENLABS_API_KEY environment variable
     elevenlabs_voice: str = ""
     elevenlabs_model: str = ""
@@ -158,6 +158,6 @@ def load(path: Path | str | None = None) -> Config:
         raise ConfigError(f"{path}: mode must be one of {', '.join(MODES)}")
     if cfg.engine not in ("google", "whisper"):
         raise ConfigError(f"{path}: engine must be 'google' or 'whisper'")
-    if cfg.tts_provider not in ("elevenlabs", "system"):
-        raise ConfigError(f"{path}: [speech] provider must be 'elevenlabs' or 'system'")
+    if cfg.tts_provider not in ("auto", "elevenlabs", "system"):
+        raise ConfigError(f"{path}: [speech] provider must be 'auto', 'elevenlabs' or 'system'")
     return cfg

@@ -9,7 +9,7 @@ from . import config as config_mod
 from . import keys
 from .assistant import Assistant
 from .commands import is_yes, normalize
-from .speaker import Speaker
+from .speaker import Speaker, choose_voice
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -104,8 +104,10 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import run_doctor
         return run_doctor(cfg, args.device)
 
-    speaker = Speaker(enabled=cfg.speak_replies, voice=cfg.voice or None, provider=cfg.tts_provider,
-                      eleven_key=keys.get("elevenlabs", cfg.elevenlabs_api_key),
+    eleven_key = keys.get("elevenlabs", cfg.elevenlabs_api_key)
+    provider, voice_hint = choose_voice(cfg.tts_provider, eleven_key)
+    speaker = Speaker(enabled=cfg.speak_replies, voice=cfg.voice or None, provider=provider,
+                      eleven_key=eleven_key,
                       eleven_voice=cfg.elevenlabs_voice, eleven_model=cfg.elevenlabs_model)
     assistant = Assistant(cfg, dry_run=args.dry_run, say=speaker.say)
     if cfg.path:
@@ -116,6 +118,8 @@ def main(argv: list[str] | None = None) -> int:
     note = assistant.ai_note()
     if note:
         print(f"⚠️  {note}")
+    if voice_hint:
+        print(f"⚠️  {voice_hint}")
 
     from . import pointer
     pointer.start_tracking()          # remembers mouse movement for "what is this" + circling

@@ -62,7 +62,8 @@ web_search = true              # let Gemini answer with live Google Search resul
 
 # Voice for spoken replies
 [speech]
-provider = "system"            # "system": built-in OS voice; "elevenlabs": natural voice
+provider = "auto"              # "auto": ElevenLabs when a key is set, else the built-in voice;
+                               # "system": always the built-in voice; "elevenlabs": always ElevenLabs
 elevenlabs_api_key = ""        # ElevenLabs key (elevenlabs.io → Profile → API keys), or set the
                                # ELEVENLABS_API_KEY variable, or: python -m voiceos --set-key elevenlabs
 # elevenlabs_voice = "JBFqnCBsd6RMkjVDRZzb"   # voice ID from elevenlabs.io (default: George)

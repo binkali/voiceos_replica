@@ -33,7 +33,7 @@ Requires Python 3.11 or newer (3.13 recommended: every dependency has ready-made
    notepad $HOME\.voiceos\config.toml
    ```
    - `[ai]` → `gemini_api_key = "…"` (free key at <https://aistudio.google.com/apikey>)
-   - `[speech]` → `provider = "elevenlabs"` and `elevenlabs_api_key = "…"` for the natural voice (optional; otherwise the Windows voice is used)
+   - `[speech]` → `elevenlabs_api_key = "…"` for the natural voice (optional; with `provider = "auto"`, the default, the key alone switches it on, otherwise the Windows voice is used)
 
    Or keep them in Windows Credential Manager instead of the file:
    `.venv\Scripts\python -m voiceos --set-key gemini` (and `--set-key elevenlabs`).
@@ -179,7 +179,7 @@ Works in Firefox, Safari and Chromium browsers (and native apps, for the element
 
 ## Voice
 
-Replies are spoken by **ElevenLabs** (`[speech] provider = "elevenlabs"` plus your key in `elevenlabs_api_key` under `[speech]` in `~/.voiceos/config.toml`, the `ELEVENLABS_API_KEY` variable, or `python -m voiceos --set-key elevenlabs`; or `--tts elevenlabs`) or by the built-in OS voice (`"system"`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
+Replies are spoken by **ElevenLabs** (with `[speech] provider = "auto"`, the default, as soon as you add your key in `elevenlabs_api_key` under `[speech]` in `~/.voiceos/config.toml`, the `ELEVENLABS_API_KEY` variable, or `python -m voiceos --set-key elevenlabs`; or `--tts elevenlabs`) or by the built-in OS voice (`"system"`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
 
 ## Commands
 

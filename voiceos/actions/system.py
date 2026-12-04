@@ -18,7 +18,8 @@ class SystemError_(Exception):
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     from ..winsupport import NO_WINDOW
-    return subprocess.run(cmd, capture_output=True, text=True, **NO_WINDOW, **kw)
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          **NO_WINDOW, **kw)
 
 
 def _osascript(script: str) -> subprocess.CompletedProcess:
@@ -26,7 +27,8 @@ def _osascript(script: str) -> subprocess.CompletedProcess:
 
 
 def _powershell(script: str) -> subprocess.CompletedProcess:
-    return _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script])
+    from ..winsupport import PS_UTF8
+    return _run(["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_UTF8 + script])
 
 
 # ----------------------------------------------------------------------------

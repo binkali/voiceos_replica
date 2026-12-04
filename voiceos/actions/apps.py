@@ -35,7 +35,10 @@ def _alias(name: str, builtin: dict[str, str]) -> str | None:
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
     from ..winsupport import NO_WINDOW
-    return subprocess.run(cmd, capture_output=True, text=True, **NO_WINDOW, **kw)
+    # Always decode as UTF-8 (never the Windows code page): a "ü" in an app name must not
+    # crash the thread that reads the output.
+    return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          **NO_WINDOW, **kw)
 
 
 # ============================================================================
@@ -233,8 +236,9 @@ def _win_installed() -> dict[str, str]:
     """Display name -> launch target (exe path, URI or shell:AppsFolder id)."""
     apps: dict[str, str] = {}
     try:
+        from ..winsupport import PS_UTF8
         r = _run(["powershell", "-NoProfile", "-Command",
-                  "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
+                  PS_UTF8 + "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"],
                  timeout=20)
         data = json.loads(r.stdout or "[]")
         if isinstance(data, dict):
