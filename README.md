@@ -4,21 +4,64 @@ A voice assistant for **macOS** and **Windows**. It opens and closes apps, opens
 
 ## Setup
 
-Requires Python 3.10+. For the AI you only need a free Gemini API key (see [Gemini](#gemini-api-key)).
+Requires Python 3.11 or newer (3.13 recommended: every dependency has ready-made packages for it on Windows and macOS). For the AI you only need a free Gemini API key (see [Gemini](#gemini-api-key)).
 
-**macOS**
+### Windows (step by step)
+
+1. **Install the tools** (PowerShell; or download them from python.org and git-scm.com, and tick "Add python.exe to PATH" in the Python installer):
+   ```powershell
+   winget install -e --id Python.Python.3.13
+   winget install -e --id Git.Git
+   ```
+   Close and reopen PowerShell afterwards so the new commands are found.
+2. **Clone the repo and enter it:**
+   ```powershell
+   git clone https://github.com/binkali/voiceos_replica.git
+   cd voiceos_replica
+   ```
+   (For a branch other than `main`, add `-b <branch>`, e.g. `git clone -b windows-support …`.)
+3. **Create the virtual environment and install everything:**
+   ```powershell
+   py -3.13 -m venv .venv
+   .venv\Scripts\python -m pip install --upgrade pip
+   .venv\Scripts\python -m pip install -r requirements.txt
+   ```
+   If PowerShell refuses to run scripts later, you don't need to activate the venv: always call `.venv\Scripts\python` directly as shown.
+4. **Create your config and add your keys:**
+   ```powershell
+   .venv\Scripts\python -m voiceos --init-config      # prints C:\Users\<you>\.voiceos\config.toml
+   notepad $HOME\.voiceos\config.toml
+   ```
+   - `[ai]` → `gemini_api_key = "…"` (free key at <https://aistudio.google.com/apikey>)
+   - `[speech]` → `provider = "elevenlabs"` and `elevenlabs_api_key = "…"` for the natural voice (optional; otherwise the Windows voice is used)
+
+   Or keep them in Windows Credential Manager instead of the file:
+   `.venv\Scripts\python -m voiceos --set-key gemini` (and `--set-key elevenlabs`).
+5. **Allow the microphone:** Settings → Privacy & security → Microphone → turn on "Microphone access" and "Let desktop apps access your microphone".
+6. **Check everything:**
+   ```powershell
+   .venv\Scripts\python -m voiceos --doctor
+   ```
+7. **Run it:**
+   ```powershell
+   .venv\Scripts\python -m voiceos --tray      # icon in the system tray (click ^ next to the clock)
+   .venv\Scripts\python -m voiceos             # or in the terminal
+   .venv\Scripts\python -m voiceos --text      # or type instead of speaking, to try it out
+   ```
+   The first start downloads the Whisper speech model once (~470 MB). Say "Jarvis, what time is it?" or press **Ctrl+Alt+Space** and speak.
+
+Windows notes: the hotkey, "what is this?" (UI Automation), screenshots and typing need no extra permissions. To start VoiceOS with Windows, create a shortcut to `<repo>\.venv\Scripts\pythonw.exe -m voiceos --tray` (start in: the repo folder) and put it in the folder that `Win+R` → `shell:startup` opens.
+
+To update later: `git pull`, then run the `pip install -r requirements.txt` line again.
+
+### macOS
 ```bash
+git clone https://github.com/binkali/voiceos_replica.git && cd voiceos_replica
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-.venv/bin/python -m voiceos --tray        # menu-bar app
-.venv/bin/python -m voiceos               # or in the terminal
-```
-
-**Windows (PowerShell)**
-```powershell
-py -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-.venv\Scripts\python -m voiceos --tray
+.venv/bin/python -m voiceos --init-config   # then add your keys to ~/.voiceos/config.toml
+.venv/bin/python -m voiceos --doctor
+.venv/bin/python -m voiceos --tray          # menu-bar app (or without --tray in the terminal)
 ```
 
 ### macOS permissions

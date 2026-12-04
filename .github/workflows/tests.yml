@@ -1,0 +1,27 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: python -m pip install -r requirements.txt
+      - name: Run the tests
+        run: python -m unittest discover -s tests -t . -v
+        env:
+          PYTHONUTF8: "1"
+      - name: Start-up check (text mode, no keys)
+        shell: bash
+        run: printf "what is 6 times 7\nset a timer for 1 minute\ngoodbye\n" | python -m voiceos --text --mute --dry-run

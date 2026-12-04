@@ -182,7 +182,8 @@ class Speaker:
                 cmd, stdin = ["say"] + (["-v", self.voice] if self.voice else []) + [text], None
             elif sys.platform.startswith("win"):
                 # Text goes through stdin so quotes/special characters can't break the command.
-                ps = ("Add-Type -AssemblyName System.Speech; "
+                from .winsupport import PS_UTF8
+                ps = (PS_UTF8 + "Add-Type -AssemblyName System.Speech; "
                       "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
                       + (f"$s.SelectVoice('{self.voice}'); " if self.voice else "")
                       + "$s.Speak([Console]::In.ReadToEnd())")
@@ -191,8 +192,10 @@ class Speaker:
                 cmd, stdin = ["espeak", text], None
             else:
                 return
+            from .winsupport import NO_WINDOW
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin else None,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    text=True, encoding="utf-8", **NO_WINDOW)
             self._proc = proc
             if stdin:
                 proc.communicate(stdin)

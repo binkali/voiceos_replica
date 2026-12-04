@@ -60,6 +60,8 @@ def set_key(name: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from .winsupport import prepare_process
+    prepare_process()
     args = build_parser().parse_args(argv)
 
     if args.list_devices:
@@ -232,7 +234,8 @@ if __name__ == "__main__":
     code = main()
     # Exit right away: background threads (instant-answer research, web searches) may still be
     # running, and waiting for them at shutdown can hang. Everything worth keeping is saved already.
-    sys.stdout.flush()
-    sys.stderr.flush()
+    for stream in (sys.stdout, sys.stderr):  # None under pythonw.exe (no console)
+        if stream is not None:
+            stream.flush()
     import os
     os._exit(code or 0)

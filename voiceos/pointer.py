@@ -280,6 +280,7 @@ foreach ($e in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, 
   try { $v = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
         if ($v -match '^(https?://)?[\w-]+(\.[\w-]+)+') { $out.url = $v; break } } catch {}
 }
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $out | ConvertTo-Json -Depth 4 -Compress
 """
 
@@ -287,8 +288,9 @@ $out | ConvertTo-Json -Depth 4 -Compress
 def _win_screen_info(points: list[tuple[float, float]]) -> ScreenInfo:
     info = ScreenInfo()
     pts = json.dumps([[round(x), round(y)] for x, y in points])
+    from .winsupport import NO_WINDOW
     r = subprocess.run(["powershell", "-NoProfile", "-Command", _WIN_PS, pts],
-                       capture_output=True, text=True, timeout=20)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20, **NO_WINDOW)
     try:
         data = json.loads(r.stdout or "{}")
     except ValueError:

@@ -34,7 +34,8 @@ def _alias(name: str, builtin: dict[str, str]) -> str | None:
 
 
 def _run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+    from ..winsupport import NO_WINDOW
+    return subprocess.run(cmd, capture_output=True, text=True, **NO_WINDOW, **kw)
 
 
 # ============================================================================
