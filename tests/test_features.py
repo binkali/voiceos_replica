@@ -109,8 +109,10 @@ class ConfigTests(unittest.TestCase):
             a.handle_text("translate guten morgen")
         self.assertIn("text=guten+morgen", out.getvalue())
         # no "say": each step's reply is spoken
-        a.handle_text("what's the weather in berlin")
-        self.assertTrue(any("weather berlin" in s for s in said), said)
+        a.cfg.commands.append(config_mod.CustomCommand(["look into {thing}"], ["search for {thing} on google"]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            a.handle_text("look into berlin weather")
+        self.assertTrue(any("berlin weather" in s for s in said), said)
 
     def test_user_aliases_and_sites(self):
         cfg = config_mod.Config(sites={"school portal": "https://example.edu"})

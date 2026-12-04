@@ -526,15 +526,25 @@ def analyze_page(url: str, element_texts: list[str]) -> PageFacts:
 # ============================================================================
 # Putting it together
 # ============================================================================
+# The screen area the last gather() looked at (left, top, right, bottom), for a screenshot.
+last_region: tuple[float, float, float, float] | None = None
+
+
 def gather(tracker: MouseTracker | None) -> tuple[ScreenInfo, PageFacts | None, str]:
     """Collect everything about what the mouse points at. Returns (screen, page, how)."""
+    global last_region
     box = tracker.recent_circle() if tracker else None
     if box:
         how = "the area the user circled with the mouse"
         points = sample_points(box)
+        l, t, r, b = box
+        pad = 40
+        last_region = (l - pad, t - pad, r + pad, b + pad)
     else:
         how = "the element under the mouse pointer"
         points = [mouse_position()]
+        x, y = points[0]
+        last_region = (x - 300, y - 200, x + 300, y + 200)
     screen = screen_info(points)
     page = None
     if screen.page_url.startswith("http"):
@@ -610,3 +620,142 @@ def start_tracking() -> None:
     if not _started.is_set():
         _started.set()
         TRACKER.start()
+
+
+# ============================================================================
+# Screenshots (for AI backends that can see), current page, readable page text
+# ============================================================================
+def _mac_can_capture() -> bool:
+    """macOS gives a blank picture without Screen Recording permission: check first."""
+    try:
+        import Quartz
+        return bool(Quartz.CGPreflightScreenCaptureAccess())
+    except Exception:
+        return True  # unknown: try anyway
+
+
+def _shrink(png: bytes | None, max_side: int = 1024) -> bytes | None:
+    """Retina captures are twice the size needed: scale down so the upload is quick."""
+    if not png:
+        return png
+    try:
+        import io
+        from PIL import Image
+        img = Image.open(io.BytesIO(png))
+        if max(img.size) <= max_side:
+            return png
+        img.thumbnail((max_side, max_side))
+        out = io.BytesIO()
+        img.save(out, "PNG", optimize=True)
+        return out.getvalue()
+    except Exception:
+        return png
+
+
+def screenshot_png(region: tuple[float, float, float, float] | None = None) -> bytes | None:
+    """PNG of a screen region (screen points), or None if it isn't possible."""
+    return _shrink(_capture(region))
+
+
+def _capture(region: tuple[float, float, float, float] | None = None) -> bytes | None:
+    region = region or last_region
+    if not region:
+        return None
+    l, t, r, b = (max(0, round(v)) for v in region)
+    w, h = max(1, r - l), max(1, b - t)
+    try:
+        if IS_MAC:
+            if not _mac_can_capture():
+                return None
+            import os
+            import tempfile
+            fd, path = tempfile.mkstemp(suffix=".png")
+            os.close(fd)
+            try:
+                subprocess.run(["screencapture", "-x", "-t", "png", "-R", f"{l},{t},{w},{h}", path],
+                               capture_output=True, timeout=10)
+                with open(path, "rb") as f:
+                    data = f.read()
+            finally:
+                os.unlink(path)
+            return data or None
+        if IS_WINDOWS:
+            import io
+            from PIL import ImageGrab
+            img = ImageGrab.grab(bbox=(l, t, r, b), all_screens=True)
+            out = io.BytesIO()
+            img.save(out, "PNG")
+            return out.getvalue()
+    except Exception:
+        return None
+    return None
+
+
+_CHROMIUM = ("Google Chrome", "Google Chrome Canary", "Chromium", "Brave Browser", "Microsoft Edge",
+             "Arc", "Vivaldi", "Opera")
+
+
+def front_page_url() -> tuple[str, str]:
+    """(app, URL of the page in the front browser window). URL is "" if there is none."""
+    if IS_MAC:
+        app, _ = _mac_front_app()
+        script = None
+        if app in ("Safari", "Safari Technology Preview"):
+            script = f'tell application "{app}" to get URL of front document'
+        elif app in _CHROMIUM:
+            script = f'tell application "{app}" to get URL of active tab of front window'
+        if script:
+            out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5).stdout
+            if out.strip().startswith("http"):
+                return app, out.strip()
+        info = screen_info([mouse_position()])
+        return app or info.app, info.page_url if info.page_url.startswith("http") else ""
+    info = screen_info([mouse_position()])
+    return info.app, info.page_url if info.page_url.startswith("http") else ""
+
+
+class _TextParser(HTMLParser):
+    """Readable text of a page: headings and paragraphs, without menus, scripts and footers."""
+    SKIP = {"script", "style", "noscript", "nav", "footer", "header", "aside", "form", "svg", "button",
+            "select", "template", "iframe"}
+    BLOCK = {"p", "li", "h1", "h2", "h3", "h4", "blockquote", "pre", "td", "dd", "figcaption", "article",
+             "section", "div", "br", "tr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.skip = 0
+        self.title = ""
+        self._in_title = False
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.SKIP:
+            self.skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.SKIP and self.skip:
+            self.skip -= 1
+        elif tag == "title":
+            self._in_title = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif not self.skip:
+            self.parts.append(data)
+
+
+def page_text(html: str, limit: int = 8000) -> tuple[str, str]:
+    """(title, readable text) of an HTML page; lines that look like menus are dropped."""
+    p = _TextParser()
+    try:
+        p.feed(html)
+    except Exception:
+        pass
+    lines = [re.sub(r"\s+", " ", line).strip() for line in "".join(p.parts).split("\n")]
+    lines = [line for line in lines if len(line) > 40 or (len(line.split()) >= 4 and line[-1:] in ".!?:")]
+    return re.sub(r"\s+", " ", p.title).strip(), "\n".join(lines)[:limit]

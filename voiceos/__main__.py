@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 
 from . import config as config_mod
+from . import keys
 from .assistant import Assistant
-from .commands import normalize
+from .commands import is_yes, normalize
 from .speaker import Speaker
 
 
@@ -23,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--whisper-model", help="tiny.en, base.en, small.en, … (default: base.en)")
     ap.add_argument("--lang", help="speech recognition language, e.g. en-US, de-DE")
     ap.add_argument("--voice", help="TTS voice name (macOS: `say -v ?` lists them)")
-    ap.add_argument("--ai", choices=("ollama", "openrouter", "off"), help="AI fallback provider")
+    ap.add_argument("--ai", choices=("gemini", "ollama", "openrouter", "off"), help="AI fallback provider")
     ap.add_argument("--tts", choices=("elevenlabs", "system"), help="voice for replies")
     ap.add_argument("--mute", action="store_true", help="don't speak replies out loud")
     ap.add_argument("--no-sounds", action="store_true", help="no chimes")
@@ -32,7 +34,29 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--init-config", action="store_true", help="create the config file and print its path")
     ap.add_argument("--device", help="microphone device index or name (see --list-devices)")
     ap.add_argument("--list-devices", action="store_true", help="list audio devices and exit")
+    ap.add_argument("--timings", action="store_true", help="print how long each step of a reply took")
+    ap.add_argument("--doctor", action="store_true", help="check microphone, permissions, AI and web access")
+    ap.add_argument("--set-key", choices=keys.NAMES, metavar="{" + ",".join(keys.NAMES) + "}",
+                    help="save an API key in the OS keychain (asks for it), e.g. --set-key gemini")
     return ap
+
+
+def set_key(name: str) -> int:
+    import getpass
+    try:
+        value = getpass.getpass(f"Paste your {name} API key (input is hidden; empty removes it): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 1
+    try:
+        keys.store(name, value)
+    except RuntimeError as e:
+        print(f"Couldn't save it: {e}.")
+        print(f"Instead, put it in {config_mod.CONFIG_PATH} or set {keys.ENV_VARS[name][0]}.")
+        return 1
+    print(f"{'Saved' if value else 'Removed'} the {name} key in your keychain. "
+          "Say 'reload config' (or restart VoiceOS) to use it.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,6 +69,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.init_config:
         print(config_mod.ensure_user_config())
         return 0
+    if args.set_key:
+        return set_key(args.set_key)
 
     try:
         cfg = config_mod.load(args.config)
@@ -70,10 +96,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg.speak_replies = False
     if args.no_sounds:
         cfg.sounds = False
+    if args.timings:
+        cfg.show_timings = True
+    if args.doctor:
+        from .doctor import run_doctor
+        return run_doctor(cfg, args.device)
 
-    import os
     speaker = Speaker(enabled=cfg.speak_replies, voice=cfg.voice or None, provider=cfg.tts_provider,
-                      eleven_key=os.environ.get("ELEVENLABS_API_KEY") or cfg.elevenlabs_api_key,
+                      eleven_key=keys.get("elevenlabs", cfg.elevenlabs_api_key),
                       eleven_voice=cfg.elevenlabs_voice, eleven_model=cfg.elevenlabs_model)
     assistant = Assistant(cfg, dry_run=args.dry_run, say=speaker.say)
     if cfg.path:
@@ -81,8 +111,9 @@ def main(argv: list[str] | None = None) -> int:
               f"{len(cfg.instant)} instant answers)")
     voice = "ElevenLabs" if speaker.provider == "elevenlabs" and speaker.eleven_key else "system voice"
     print(f"AI: {assistant.describe_ai()} | voice: {voice} | wake words: {', '.join(cfg.wake_words)}")
-    if cfg.ai_enabled and not assistant.ai:
-        print("⚠️  No AI available: start Ollama (ollama serve) or add an OpenRouter key under [ai].")
+    note = assistant.ai_note()
+    if note:
+        print(f"⚠️  {note}")
 
     from . import pointer
     pointer.start_tracking()          # remembers mouse movement for "what is this" + circling
@@ -102,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     device = int(args.device) if args.device and args.device.isdigit() else args.device
-    listener = Listener(device=device)
+    listener = Listener(device=device, vad=cfg.vad)
+    if cfg.vad and listener.vad is None:
+        print("(Tip: pip install webrtcvad-wheels for faster, more reliable end-of-speech detection.)")
     print("Calibrating microphone, stay quiet for a second…")
     try:
         listener.calibrate()
@@ -114,7 +147,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     engine = Engine(assistant, listener, stt, speaker, mode=cfg.mode, wake_words=cfg.wake_words,
-                    sounds=cfg.sounds, follow_up_s=cfg.follow_up_seconds)
+                    sounds=cfg.sounds, follow_up_s=cfg.follow_up_seconds,
+                    conversation_s=cfg.conversation_seconds, show_timings=cfg.show_timings,
+                    filler=cfg.filler_phrase)
 
     if args.tray:
         from .tray import run_tray
@@ -127,18 +162,41 @@ def main(argv: list[str] | None = None) -> int:
 
 def run_text(assistant: Assistant, speaker: Speaker) -> int:
     print("VoiceOS (text mode). Type 'help' for commands, 'goodbye' to quit.")
+    assistant.speak_stream = speaker.say_async
+
+    def confirm(question: str) -> bool:
+        speaker.say(question)
+        try:
+            return is_yes(input("yes/no> "))
+        except (EOFError, KeyboardInterrupt):
+            return False
+    assistant.confirm = confirm
+
+    def searching(query: str) -> None:
+        print(f"🔎 searching the web: {query}")
+        if assistant.cfg.filler_phrase:
+            speaker.say_async(assistant.cfg.filler_phrase)
+    assistant.on_search = searching
+
     while assistant.running:
         try:
             line = input("you> ")
         except (EOFError, KeyboardInterrupt):
             print()
             break
+        t0 = time.monotonic()
         reply = assistant.handle_text(line)
+        t_reply = time.monotonic()
         if reply:
             speaker.say(reply)
+        elif assistant.spoke_streaming:
+            speaker.wait()
         elif line.strip() and not assistant.cfg.match_custom(normalize(line)):
             print("   (didn't understand, try 'help')")
         assistant.run_after_reply()
+        if assistant.cfg.show_timings:
+            first = speaker.last_audio_start - t0 if speaker.last_audio_start > t0 else t_reply - t0
+            print(f"⏱  first word after {first:.2f} s · answer ready after {t_reply - t0:.2f} s")
     return 0
 
 

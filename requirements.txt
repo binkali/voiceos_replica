@@ -9,3 +9,6 @@ pynput>=1.7                  # global push-to-talk hotkey
 pyobjc-framework-Quartz>=10; sys_platform == "darwin"   # media keys on macOS
 ddgs>=9                      # free web search for the AI (no key)
 pyobjc-framework-ApplicationServices>=10; sys_platform == "darwin"  # "what is this": reading screen elements
+# optional extras
+webrtcvad-wheels>=2.0        # voice-activity detection: notices sooner that you stopped talking
+keyring>=25                  # keep API keys in the OS keychain (python -m voiceos --set-key gemini)

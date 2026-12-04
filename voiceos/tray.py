@@ -93,6 +93,27 @@ def run_tray(engine: Engine, hotkey: str, speaker) -> None:
         threading.Thread(target=lambda: speaker.say(engine.assistant.handle_text("reload config")),
                          daemon=True).start()
 
+    assistant = engine.assistant
+
+    def switch_ai(provider):
+        def action(_icon, _item):
+            def work():
+                now = assistant.switch_ai(provider)
+                note = assistant.ai_note()
+                print(f"AI: {now}" + (f"  ⚠️  {note}" if note else ""))
+                if provider == "gemini" and note:
+                    speaker.say("Gemini has no API key yet. Add it in the config and reload.")
+                else:
+                    speaker.say("AI is off." if now == "off" else f"Now using {now.split(' (')[0].title()}.")
+                _on_main_thread(icon.update_menu)
+            threading.Thread(target=work, daemon=True).start()
+        return action
+
+    def ai_checked(provider):
+        if provider == "off":
+            return lambda _: not assistant.cfg.ai_enabled
+        return lambda _: assistant.cfg.ai_enabled and assistant.cfg.ai_provider == provider
+
     def quit_app(_icon, _item):
         engine.stop()
         icon.stop()
@@ -107,6 +128,16 @@ def run_tray(engine: Engine, hotkey: str, speaker) -> None:
             for mode, label in MODE_LABELS.items()
         ])),
         MenuItem("Speak replies", toggle_replies, checked=lambda _: speaker.enabled),
+        MenuItem("AI", Menu(
+            MenuItem(lambda _: f"In use: {assistant.describe_ai()}", None, enabled=False),
+            Menu.SEPARATOR,
+            MenuItem("Gemini (API key)", switch_ai("gemini"), checked=ai_checked("gemini"), radio=True),
+            MenuItem("Ollama (local)", switch_ai("ollama"), checked=ai_checked("ollama"), radio=True),
+            MenuItem("OpenRouter", switch_ai("openrouter"), checked=ai_checked("openrouter"), radio=True),
+            MenuItem("Off", switch_ai("off"), checked=ai_checked("off"), radio=True),
+            Menu.SEPARATOR,
+            MenuItem("Add an API key…", edit_config),
+        )),
         Menu.SEPARATOR,
         MenuItem("Edit custom commands…", edit_config),
         MenuItem("Reload config", reload_config),

@@ -2,6 +2,11 @@
 
 Shared by the terminal mode and the tray app. Runs `run()` on a worker thread;
 `trigger()` (the push-to-talk hotkey) and `set_mode()` may be called from any thread.
+
+Extras: the hotkey interrupts a reply that is being spoken (barge-in); after a
+reply the assistant keeps listening for a few seconds for a follow-up without
+the wake word (conversation mode); streamed AI answers are spoken sentence by
+sentence; risky AI actions are confirmed by voice.
 """
 from __future__ import annotations
 
@@ -13,6 +18,7 @@ import time
 from typing import Callable
 
 from .assistant import Assistant
+from .commands import is_yes
 from .listener import Listener
 from .speaker import Speaker
 
@@ -75,7 +81,8 @@ class Engine:
     def __init__(self, assistant: Assistant, listener: Listener, stt, speaker: Speaker,
                  mode: str = "wake", wake_words: list[str] | None = None,
                  sounds: bool = True, follow_up_s: float = 6.0,
-                 on_state: Callable[[str, str], None] | None = None):
+                 on_state: Callable[[str, str], None] | None = None,
+                 conversation_s: float = 4.0, show_timings: bool = False, filler: str = "Let me check."):
         self.assistant = assistant
         self.listener = listener
         self.stt = stt
@@ -84,12 +91,20 @@ class Engine:
         self.wake_words = wake_words or ["jarvis"]
         self.sounds = sounds
         self.follow_up_s = follow_up_s
+        self.conversation_s = conversation_s
+        self.show_timings = show_timings
+        self.filler = filler
         self.on_state = on_state or (lambda state, detail: None)
         self._trigger = threading.Event()
         self._stop = threading.Event()
         self._mode_changed = threading.Event()
+        self._last_pcm: bytes | None = None
+        self._stt_s = 0.0
+        self._filler_said = False
         assistant.on_ai_start = self._ai_started
         assistant.on_search = self._searching
+        assistant.speak_stream = self._speak_sentence
+        assistant.confirm = self._confirm
 
     def _ai_started(self) -> None:
         print("🤖 thinking…")
@@ -98,10 +113,38 @@ class Engine:
     def _searching(self, query: str) -> None:
         print(f"🔎 searching the web: {query}")
         self._state(THINKING, f"Searching: {query}")
+        if self.filler and not self._filler_said:
+            # Say something right away, so the wait for the answer doesn't feel like silence.
+            self._filler_said = True
+            self.speaker.say_async(self.filler)
+
+    def _speak_sentence(self, sentence: str) -> None:
+        """A sentence of a streamed answer: start speaking it now."""
+        self._state(SPEAKING, sentence)
+        self.speaker.say_async(sentence)
+
+    def _confirm(self, question: str) -> bool:
+        """Ask a yes/no question out loud and listen for the answer."""
+        self._state(ACTIVE, question)
+        self.speaker.say(question)
+        if self.sounds:
+            chime("start")
+        pcm = self.listener.record_phrase(timeout_s=5, abort=self._stop.is_set)
+        answer = None
+        if pcm:
+            try:
+                answer = self.stt.transcribe(pcm)
+            except ConnectionError:
+                answer = None
+        print(f"   🎤 answer: {answer!r}")
+        return is_yes(answer)
 
     # --- control (thread-safe) ----------------------------------------------
     def trigger(self) -> None:
-        """Push-to-talk: listen for one command right now, no wake word needed."""
+        """Push-to-talk: listen for one command right now, no wake word needed.
+        If the assistant is talking, it stops (barge-in)."""
+        if self.speaker.speaking:
+            self.speaker.stop()
         self._trigger.set()
 
     def set_mode(self, mode: str) -> None:
@@ -130,6 +173,8 @@ class Engine:
         if not pcm:
             return None
         self._state(THINKING)
+        self._last_pcm = pcm
+        t0 = time.monotonic()
         try:
             return self.stt.transcribe(pcm)
         except ConnectionError as e:
@@ -137,19 +182,45 @@ class Engine:
             self._state(ERROR, str(e))
             time.sleep(1)
             return None
+        finally:
+            self._stt_s = time.monotonic() - t0
 
-    def _respond(self, command_text: str, addressed: bool = True) -> None:
+    def _respond(self, command_text: str, addressed: bool = True) -> bool:
+        """Handle one sentence and speak the reply. Returns True if something was said."""
         print(f"🎤 {command_text}")
         self._state(THINKING, command_text)
-        reply = self.assistant.handle_text(command_text, addressed=addressed)
+        self._filler_said = False
+        t0 = time.monotonic()
+        reply = self.assistant.handle_text(command_text, addressed=addressed,
+                                           audio=self._last_pcm if addressed else None)
+        t_reply = time.monotonic()
+        spoke = bool(reply) or self.assistant.spoke_streaming
         if reply:
             self._state(SPEAKING, reply)
             self.speaker.say(reply)
+        elif self.assistant.spoke_streaming:
+            self.speaker.wait()  # the streamed sentences are still being spoken
         else:
             print("   (no command recognised)")
             if self.sounds:
                 chime("error")
         self.assistant.run_after_reply()
+        if self.show_timings:
+            first = self.speaker.last_audio_start - t0 if self.speaker.last_audio_start > t0 else t_reply - t0
+            print(f"⏱  speech-to-text {self._stt_s:.2f} s · first word after {first:.2f} s · "
+                  f"answer ready after {t_reply - t0:.2f} s · done after {time.monotonic() - t0:.2f} s")
+        return spoke
+
+    def _converse(self) -> None:
+        """After a reply, keep listening briefly for a follow-up that needs no wake word."""
+        while self.conversation_s > 0 and not self._interrupted() and not self.stopped:
+            self._state(ACTIVE, "Listening for a follow-up…")
+            text = self._hear(timeout_s=self.conversation_s, abort=self._interrupted)
+            if not text or self.stopped:
+                return
+            _, rest = strip_wake_word(text, self.wake_words)
+            if not rest or not self._respond(rest):
+                return
 
     def _push_to_talk(self) -> None:
         self._trigger.clear()
@@ -160,7 +231,8 @@ class Engine:
         if text:
             # saying the wake word anyway is fine
             _, rest = strip_wake_word(text, self.wake_words)
-            self._respond(rest or text)
+            if self._respond(rest or text):
+                self._converse()
         elif self.sounds:
             chime("end")
 
@@ -191,7 +263,8 @@ class Engine:
                 print(f"   (ignored, no wake word: {text!r})")
                 continue
             if rest:
-                self._respond(rest)
+                if self._respond(rest):
+                    self._converse()
             else:
                 # Just the wake word: wait for the command as a follow-up.
                 self._trigger.set()

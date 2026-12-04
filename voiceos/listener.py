@@ -18,15 +18,37 @@ RATE = 16000
 BLOCK = 480  # 30 ms
 
 
+def make_vad(aggressiveness: int = 2):
+    """webrtcvad voice-activity detector, or None if it isn't installed."""
+    try:
+        import webrtcvad
+        return webrtcvad.Vad(aggressiveness)
+    except Exception:
+        return None
+
+
 class Listener:
-    def __init__(self, silence_s: float = 0.8, max_phrase_s: float = 12.0,
-                 device: int | str | None = None):
+    def __init__(self, silence_s: float | None = None, max_phrase_s: float = 12.0,
+                 device: int | str | None = None, vad: bool = True):
+        # A real voice detector can tell a pause from noise, so the phrase may end sooner.
+        self.vad = make_vad() if vad else None
+        if silence_s is None:
+            silence_s = 0.6 if self.vad else 0.8
         self.silence_blocks = int(silence_s * RATE / BLOCK)
         self.max_blocks = int(max_phrase_s * RATE / BLOCK)
         self.preroll_blocks = int(0.3 * RATE / BLOCK)
         self.device = device
         self.threshold = 500.0
         self.level = 0.0  # last measured loudness, for UIs
+
+    def _is_speech(self, block: np.ndarray) -> bool:
+        """Loud blocks only count if the voice detector (when installed) hears a voice in them."""
+        if self.vad is None:
+            return True
+        try:
+            return self.vad.is_speech(block.tobytes(), RATE)
+        except Exception:
+            return True
 
     @staticmethod
     def _rms(block: np.ndarray) -> float:
@@ -65,7 +87,7 @@ class Listener:
                     return None
                 block, _ = stream.read(BLOCK)
                 self.level = self._rms(block)
-                loud = self.level > self.threshold
+                loud = self.level > self.threshold and self._is_speech(block)
                 if not speaking:
                     preroll.append(block.tobytes())
                     if loud:

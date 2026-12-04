@@ -49,16 +49,28 @@ class Config:
     speak_replies: bool = True
     sounds: bool = True
     follow_up_seconds: float = 6.0
+    conversation_seconds: float = 4.0  # after a reply, listen this long for a follow-up without the wake word
+    vad: bool = True                   # use a voice-activity detector (webrtcvad) if it is installed
+    show_timings: bool = False         # print how long hearing, thinking and speaking took
+    quick_answers: bool = True         # answer maths, conversions, time zones, weather… without the AI
+    confirm_risky: bool = True         # ask before the AI locks, sleeps or force quits
+    filler_phrase: str = "Let me check."  # said while looking something up; "" for silence
     app_aliases: dict[str, str] = field(default_factory=dict)
     sites: dict[str, str] = field(default_factory=dict)
     commands: list[CustomCommand] = field(default_factory=list)
     ai_enabled: bool = True
-    ai_provider: str = "ollama"        # ollama (local) | openrouter
+    ai_provider: str = "ollama"        # gemini | ollama (local) | openrouter
     ai_ollama_model: str = "gemma3:4b"
     ai_ollama_url: str = "http://localhost:11434"
     ai_api_key: str = ""               # OpenRouter key, or the OPENROUTER_API_KEY environment variable
     ai_reasoning: bool = True
     ai_web_search: bool = True
+    ai_gemini_key: str = ""            # or GEMINI_API_KEY, or the OS keychain (--set-key gemini)
+    ai_gemini_model: str = "gemini-2.5-flash"
+    ai_gemini_thinking: bool = False   # smarter but slower
+    ai_gemini_function_calling: bool = True
+    ai_gemini_audio: bool = True       # send the recording along, so misheard words don't matter
+    ai_gemini_vision: bool = True      # "what is this" also looks at a screenshot of the spot
     tts_provider: str = "system"       # elevenlabs | system
     elevenlabs_api_key: str = ""       # or the ELEVENLABS_API_KEY environment variable
     elevenlabs_voice: str = ""
@@ -105,14 +117,15 @@ def load(path: Path | str | None = None) -> Config:
     wake = data.get("wake_word", data.get("wake_words"))
     if wake is not None:
         cfg.wake_words = [wake] if isinstance(wake, str) else list(wake)
-    for name in ("mode", "hotkey", "engine", "whisper_model", "language", "voice"):
+    for name in ("mode", "hotkey", "engine", "whisper_model", "language", "voice", "filler_phrase"):
         if name in data:
             setattr(cfg, name, str(data[name]))
-    for name in ("speak_replies", "sounds"):
+    for name in ("speak_replies", "sounds", "vad", "show_timings", "quick_answers", "confirm_risky"):
         if name in data:
             setattr(cfg, name, bool(data[name]))
-    if "follow_up_seconds" in data:
-        cfg.follow_up_seconds = float(data["follow_up_seconds"])
+    for name in ("follow_up_seconds", "conversation_seconds"):
+        if name in data:
+            setattr(cfg, name, float(data[name]))
     cfg.app_aliases = {k.lower(): v for k, v in data.get("app_aliases", {}).items()}
     cfg.sites = {k.lower(): v for k, v in data.get("sites", {}).items()}
 
@@ -124,6 +137,12 @@ def load(path: Path | str | None = None) -> Config:
     cfg.ai_api_key = str(ai.get("api_key", ""))
     cfg.ai_reasoning = bool(ai.get("reasoning", True))
     cfg.ai_web_search = bool(ai.get("web_search", True))
+    cfg.ai_gemini_key = str(ai.get("gemini_api_key", ""))
+    cfg.ai_gemini_model = str(ai.get("gemini_model", cfg.ai_gemini_model)) or cfg.ai_gemini_model
+    cfg.ai_gemini_thinking = bool(ai.get("gemini_thinking", False))
+    cfg.ai_gemini_function_calling = bool(ai.get("gemini_function_calling", True))
+    cfg.ai_gemini_audio = bool(ai.get("gemini_audio", True))
+    cfg.ai_gemini_vision = bool(ai.get("gemini_vision", True))
 
     speech = data.get("speech", {})
     cfg.tts_provider = str(speech.get("provider", cfg.tts_provider))
@@ -149,8 +168,8 @@ def load(path: Path | str | None = None) -> Config:
         raise ConfigError(f"{path}: mode must be one of {', '.join(MODES)}")
     if cfg.engine not in ("google", "whisper"):
         raise ConfigError(f"{path}: engine must be 'google' or 'whisper'")
-    if cfg.ai_provider not in ("ollama", "openrouter"):
-        raise ConfigError(f"{path}: [ai] provider must be 'ollama' or 'openrouter'")
+    if cfg.ai_provider not in ("gemini", "ollama", "openrouter"):
+        raise ConfigError(f"{path}: [ai] provider must be 'gemini', 'ollama' or 'openrouter'")
     if cfg.tts_provider not in ("elevenlabs", "system"):
         raise ConfigError(f"{path}: [speech] provider must be 'elevenlabs' or 'system'")
     return cfg
