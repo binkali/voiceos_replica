@@ -59,6 +59,14 @@ def set_key(name: str) -> int:
     return 0
 
 
+def configure_voice(speaker: Speaker, cfg, forced_tts: str | None = None) -> str:
+    """Point the speaker at ElevenLabs or the system voice; returns a hint for the user (or "")."""
+    eleven_key = keys.get("elevenlabs", cfg.elevenlabs_api_key)
+    provider, hint = choose_voice(forced_tts or cfg.tts_provider, eleven_key, forced=bool(forced_tts))
+    speaker.configure(provider, eleven_key, cfg.elevenlabs_voice, cfg.elevenlabs_model)
+    return hint
+
+
 def main(argv: list[str] | None = None) -> int:
     from .winsupport import prepare_process
     prepare_process()
@@ -104,16 +112,20 @@ def main(argv: list[str] | None = None) -> int:
         from .doctor import run_doctor
         return run_doctor(cfg, args.device)
 
-    eleven_key = keys.get("elevenlabs", cfg.elevenlabs_api_key)
-    provider, voice_hint = choose_voice(cfg.tts_provider, eleven_key)
-    speaker = Speaker(enabled=cfg.speak_replies, voice=cfg.voice or None, provider=provider,
-                      eleven_key=eleven_key,
-                      eleven_voice=cfg.elevenlabs_voice, eleven_model=cfg.elevenlabs_model)
+    speaker = Speaker(enabled=cfg.speak_replies, voice=cfg.voice or None)
+    voice_hint = configure_voice(speaker, cfg, args.tts)
     assistant = Assistant(cfg, dry_run=args.dry_run, say=speaker.say)
+
+    def reloaded(new_cfg) -> None:
+        hint = configure_voice(speaker, new_cfg, args.tts)
+        print(f"Voice: {'ElevenLabs' if speaker.uses_elevenlabs else 'system voice'}")
+        if hint:
+            print(f"⚠️  {hint}")
+    assistant.on_reload = reloaded
     if cfg.path:
         print(f"Config: {cfg.path} ({len(cfg.commands)} custom commands, "
               f"{len(cfg.instant)} instant answers)")
-    voice = "ElevenLabs" if speaker.provider == "elevenlabs" and speaker.eleven_key else "system voice"
+    voice = "ElevenLabs" if speaker.uses_elevenlabs else "system voice"
     print(f"AI: {assistant.describe_ai()} | voice: {voice} | wake words: {', '.join(cfg.wake_words)}")
     note = assistant.ai_note()
     if note:
@@ -139,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     device = int(args.device) if args.device and args.device.isdigit() else args.device
-    listener = Listener(device=device, vad=cfg.vad)
+    listener = Listener(silence_s=cfg.end_of_speech_seconds, max_phrase_s=cfg.max_phrase_seconds,
+                        device=device, vad=cfg.vad)
     if cfg.vad and listener.vad is None:
         print("(Tip: pip install webrtcvad-wheels for faster, more reliable end-of-speech detection.)")
     print("Calibrating microphone, stay quiet for a second…")
@@ -155,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
     engine = Engine(assistant, listener, stt, speaker, mode=cfg.mode, wake_words=cfg.wake_words,
                     sounds=cfg.sounds, follow_up_s=cfg.follow_up_seconds,
                     conversation_s=cfg.conversation_seconds, show_timings=cfg.show_timings,
-                    filler=cfg.filler_phrase)
+                    filler=cfg.filler_phrase, wait_for_more_s=cfg.wait_for_more_seconds)
 
     if args.tray:
         from .tray import run_tray

@@ -13,13 +13,13 @@ IS_WINDOWS = sys.platform.startswith("win")
 def clipboard_text() -> str:
     try:
         if IS_MAC:
-            return subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5).stdout
+            return subprocess.run(["pbpaste"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout
         if IS_WINDOWS:
             return subprocess.run(["powershell", "-NoProfile", "-Command", PS_UTF8 + "Get-Clipboard -Raw"],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=10, **NO_WINDOW).stdout or ""
         return subprocess.run(["xclip", "-selection", "clipboard", "-o"],
-                              capture_output=True, text=True, timeout=5).stdout
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
 

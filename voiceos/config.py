@@ -51,6 +51,9 @@ class Config:
     follow_up_seconds: float = 6.0
     conversation_seconds: float = 4.0  # after a reply, listen this long for a follow-up without the wake word
     vad: bool = True                   # use a voice-activity detector (webrtcvad) if it is installed
+    end_of_speech_seconds: float = 1.2 # a pause this long means you've finished talking
+    wait_for_more_seconds: float = 2.5 # sentence sounds unfinished ("open the…"): wait this long for the rest
+    max_phrase_seconds: float = 30.0   # longest single request
     show_timings: bool = False         # print how long hearing, thinking and speaking took
     quick_answers: bool = True         # answer maths, conversions, time zones, weather… without the AI
     confirm_risky: bool = True         # ask before the AI locks, sleeps or force quits
@@ -99,6 +102,23 @@ def ensure_user_config() -> Path:
     return CONFIG_PATH
 
 
+def _find_key(data, name: str) -> str:
+    """A key pasted under the wrong [section] (or at the top of the file) still counts."""
+    if isinstance(data, dict):
+        if isinstance(data.get(name), str) and data[name].strip():
+            return data[name]
+        values = data.values()
+    elif isinstance(data, list):
+        values = data
+    else:
+        return ""
+    for v in values:
+        found = _find_key(v, name)
+        if found:
+            return found
+    return ""
+
+
 def load(path: Path | str | None = None) -> Config:
     path = Path(path) if path else CONFIG_PATH
     if not path.exists():
@@ -118,7 +138,8 @@ def load(path: Path | str | None = None) -> Config:
     for name in ("speak_replies", "sounds", "vad", "show_timings", "quick_answers", "confirm_risky"):
         if name in data:
             setattr(cfg, name, bool(data[name]))
-    for name in ("follow_up_seconds", "conversation_seconds"):
+    for name in ("follow_up_seconds", "conversation_seconds", "end_of_speech_seconds",
+                 "wait_for_more_seconds", "max_phrase_seconds"):
         if name in data:
             setattr(cfg, name, float(data[name]))
     cfg.app_aliases = {k.lower(): v for k, v in data.get("app_aliases", {}).items()}
@@ -136,7 +157,7 @@ def load(path: Path | str | None = None) -> Config:
 
     speech = data.get("speech", {})
     cfg.tts_provider = str(speech.get("provider", cfg.tts_provider))
-    cfg.elevenlabs_api_key = str(speech.get("elevenlabs_api_key", ""))
+    cfg.elevenlabs_api_key = str(speech.get("elevenlabs_api_key", "") or _find_key(data, "elevenlabs_api_key"))
     cfg.elevenlabs_voice = str(speech.get("elevenlabs_voice", ""))
     cfg.elevenlabs_model = str(speech.get("elevenlabs_model", ""))
 
@@ -154,6 +175,8 @@ def load(path: Path | str | None = None) -> Config:
             raise ConfigError(f"{path}: command #{i + 1} has no 'phrases'")
         cfg.commands.append(CustomCommand(list(phrases), list(c.get("actions", [])), c.get("say", "")))
 
+    if not 0.3 <= cfg.end_of_speech_seconds <= 5:
+        raise ConfigError(f"{path}: end_of_speech_seconds must be between 0.3 and 5")
     if cfg.mode not in MODES:
         raise ConfigError(f"{path}: mode must be one of {', '.join(MODES)}")
     if cfg.engine not in ("google", "whisper"):

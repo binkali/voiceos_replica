@@ -16,6 +16,7 @@ import sounddevice as sd
 
 RATE = 16000
 BLOCK = 480  # 30 ms
+DEFAULT_SILENCE_S = 1.2
 
 
 def make_vad(aggressiveness: int = 2):
@@ -28,12 +29,14 @@ def make_vad(aggressiveness: int = 2):
 
 
 class Listener:
-    def __init__(self, silence_s: float | None = None, max_phrase_s: float = 12.0,
+    def __init__(self, silence_s: float | None = None, max_phrase_s: float = 30.0,
                  device: int | str | None = None, vad: bool = True):
-        # A real voice detector can tell a pause from noise, so the phrase may end sooner.
         self.vad = make_vad() if vad else None
         if silence_s is None:
-            silence_s = 0.6 if self.vad else 0.8
+            # How long a pause must last before the phrase counts as finished. Shorter pauses
+            # (breathing, thinking of the next word) are part of the sentence. Below ~1 s the
+            # assistant starts answering while you are still in the middle of a sentence.
+            silence_s = DEFAULT_SILENCE_S
         self.silence_blocks = int(silence_s * RATE / BLOCK)
         self.max_blocks = int(max_phrase_s * RATE / BLOCK)
         self.preroll_blocks = int(0.3 * RATE / BLOCK)

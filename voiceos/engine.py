@@ -22,6 +22,8 @@ from .commands import is_yes
 from .listener import Listener
 from .speaker import Speaker
 
+GAP = bytes(int(0.2 * 16000) * 2)  # 0.2 s of silence between two pieces of one sentence
+
 # States reported to the UI
 IDLE, LISTENING, ACTIVE, THINKING, SPEAKING, ERROR = (
     "idle", "listening", "active", "thinking", "speaking", "error")
@@ -62,6 +64,27 @@ def strip_wake_word(text: str, wake_words: list[str]) -> tuple[bool, str]:
     return False, text.strip()
 
 
+# A sentence that ends on one of these words isn't finished yet ("open the …", "and …").
+_UNFINISHED_WORDS = {
+    "and", "or", "but", "so", "because", "then", "also", "plus", "if", "when", "while", "than",
+    "the", "a", "an", "my", "your", "his", "her", "their", "our", "its", "this", "that", "these",
+    "those", "some", "any", "to", "of", "for", "with", "in", "on", "at", "from", "about", "into",
+    "by", "like", "is", "are", "was", "what", "which", "who", "where", "how", "why", "um", "uh",
+    "uhm", "erm", "er", "hmm", "please", "can", "could", "would", "should", "will",
+}
+
+
+def sounds_unfinished(text: str) -> bool:
+    """'open the' / 'set a timer for' / 'and um…' -> True;  'open Safari.' -> False."""
+    t = text.strip()
+    if not t:
+        return False
+    if re.search(r"(,|\.\.\.|…|-|–)\s*$", t):
+        return True
+    words = re.findall(r"[\w']+", t.lower())
+    return bool(words) and words[-1] in _UNFINISHED_WORDS
+
+
 def chime(kind: str = "start") -> None:
     """Short non-blocking sound so you know the assistant is listening."""
     try:
@@ -82,7 +105,8 @@ class Engine:
                  mode: str = "wake", wake_words: list[str] | None = None,
                  sounds: bool = True, follow_up_s: float = 6.0,
                  on_state: Callable[[str, str], None] | None = None,
-                 conversation_s: float = 4.0, show_timings: bool = False, filler: str = "Let me check."):
+                 conversation_s: float = 4.0, show_timings: bool = False, filler: str = "Let me check.",
+                 wait_for_more_s: float = 2.5):
         self.assistant = assistant
         self.listener = listener
         self.stt = stt
@@ -94,6 +118,7 @@ class Engine:
         self.conversation_s = conversation_s
         self.show_timings = show_timings
         self.filler = filler
+        self.wait_for_more_s = wait_for_more_s
         self.on_state = on_state or (lambda state, detail: None)
         self._trigger = threading.Event()
         self._stop = threading.Event()
@@ -168,15 +193,31 @@ class Engine:
     def _interrupted(self) -> bool:
         return self._stop.is_set() or self._trigger.is_set() or self._mode_changed.is_set()
 
-    def _hear(self, timeout_s: float | None = None, abort=None) -> str | None:
+    def _hear(self, timeout_s: float | None = None, abort=None, need_wake: bool = False) -> str | None:
         pcm = self.listener.record_phrase(timeout_s=timeout_s, abort=abort)
         if not pcm:
             return None
         self._state(THINKING)
-        self._last_pcm = pcm
         t0 = time.monotonic()
         try:
-            return self.stt.transcribe(pcm)
+            text = self.stt.transcribe(pcm)
+            # You paused mid-sentence ("open the … Spotify"): keep listening for the rest and
+            # hear the whole thing again, instead of answering half a sentence.
+            for _ in range(3):
+                if not text or self.wait_for_more_s <= 0 or not sounds_unfinished(text):
+                    break
+                if need_wake and not strip_wake_word(text, self.wake_words)[0]:
+                    break  # background talk, not meant for us
+                print(f"   … {text!r} sounds unfinished, listening for the rest")
+                self._state(ACTIVE, "Listening for the rest…")
+                more = self.listener.record_phrase(timeout_s=self.wait_for_more_s, abort=abort)
+                self._state(THINKING)
+                if not more:
+                    break
+                pcm += GAP + more
+                text = self.stt.transcribe(pcm) or text
+            self._last_pcm = pcm
+            return text
         except ConnectionError as e:
             print(f"⚠️  {e}")
             self._state(ERROR, str(e))
@@ -248,7 +289,7 @@ class Engine:
                 continue
 
             self._state(LISTENING, "Say the wake word…" if self.mode == "wake" else "Listening…")
-            text = self._hear(abort=self._interrupted)
+            text = self._hear(abort=self._interrupted, need_wake=self.mode == "wake")
             if not text or self.stopped:
                 continue
 

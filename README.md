@@ -33,7 +33,7 @@ Requires Python 3.11 or newer (3.13 recommended: every dependency has ready-made
    notepad $HOME\.voiceos\config.toml
    ```
    - `[ai]` → `gemini_api_key = "…"` (free key at <https://aistudio.google.com/apikey>)
-   - `[speech]` → `elevenlabs_api_key = "…"` for the natural voice (optional; with `provider = "auto"`, the default, the key alone switches it on, otherwise the Windows voice is used)
+   - `[speech]` → `elevenlabs_api_key = "…"` for the natural voice (optional; the key alone switches it on, even in older config files that still say `provider = "system"`; without a key the Windows voice is used). `python -m voiceos --doctor` tests the key and shows ElevenLabs' own error message if it's refused
 
    Or keep them in Windows Credential Manager instead of the file:
    `.venv\Scripts\python -m voiceos --set-key gemini` (and `--set-key elevenlabs`).
@@ -157,7 +157,7 @@ Speech that wasn't addressed to the assistant only gets the offline answers. Tur
 
 - **Follow-ups without the wake word:** after a reply, the assistant listens for `conversation_seconds` (4 s) more, so "and tomorrow?" works. Set it to 0 to turn this off.
 - **Interrupting:** press the hotkey while it's talking and it stops and listens.
-- **End-of-speech detection:** with `webrtcvad-wheels` installed, a voice detector decides when you've finished talking (0.6 s of silence instead of 0.8 s, and noise is ignored).
+- **End-of-speech detection:** a 1.2 s pause means you've finished talking (`end_of_speech_seconds`; raise it if you still get cut off). If what you said sounds unfinished ("open the…", "and…", "um"), it keeps listening up to `wait_for_more_seconds` (2.5 s) for the rest before answering. With `webrtcvad-wheels` installed, a voice detector ignores noise when deciding this.
 - **Timings:** `--timings` (or `show_timings = true`) prints how long speech recognition took and when the first word was spoken.
 
 ## Instant answers (startup research)
@@ -179,7 +179,7 @@ Works in Firefox, Safari and Chromium browsers (and native apps, for the element
 
 ## Voice
 
-Replies are spoken by **ElevenLabs** (with `[speech] provider = "auto"`, the default, as soon as you add your key in `elevenlabs_api_key` under `[speech]` in `~/.voiceos/config.toml`, the `ELEVENLABS_API_KEY` variable, or `python -m voiceos --set-key elevenlabs`; or `--tts elevenlabs`) or by the built-in OS voice (`"system"`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
+Replies are spoken by **ElevenLabs** (with `[speech] provider = "auto"`, the default, as soon as you add your key in `elevenlabs_api_key` under `[speech]` in `~/.voiceos/config.toml`, the `ELEVENLABS_API_KEY` variable, or `python -m voiceos --set-key elevenlabs`; or `--tts elevenlabs`) or by the built-in OS voice (when no key is set, or with `--tts system`). ElevenLabs uses the fast `eleven_flash_v2_5` model and the "George" voice; change it with `elevenlabs_voice`. Replies under 120 characters are cached in `~/.voiceos/tts_cache`, so repeated phrases only use credits once. If the credits run out or you're offline, the system voice takes over automatically.
 
 ## Commands
 

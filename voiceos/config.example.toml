@@ -28,6 +28,11 @@ sounds = true                  # short chime when the wake word is heard
 follow_up_seconds = 6          # after just the wake word, how long to wait for the command
 conversation_seconds = 4       # after a reply, keep listening this long for a follow-up
                                # that needs no wake word ("and tomorrow?"). 0 turns it off.
+end_of_speech_seconds = 1.2    # how long you must pause before it answers. Raise it (e.g. 1.6)
+                               # if it still cuts you off; lower it (e.g. 0.8) for snappier replies
+wait_for_more_seconds = 2.5    # if what you said sounds unfinished ("open the…", "and…", "um"),
+                               # keep listening this long for the rest. 0 turns it off.
+max_phrase_seconds = 30        # longest single request
 vad = true                     # voice-activity detection (pip install webrtcvad-wheels): notices
                                # sooner that you stopped talking and ignores clicks and hum
 filler_phrase = "Let me check."   # said while looking something up on the web ("" = silence)

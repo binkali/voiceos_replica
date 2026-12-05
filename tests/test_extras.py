@@ -396,9 +396,11 @@ class VoiceChoiceTests(unittest.TestCase):
         self.assertEqual(speaker.choose_voice("auto", ""), ("system", ""))
 
     def test_hints(self):
+        # Old config files say provider = "system": a key pasted into them must still be used.
         provider, hint = speaker.choose_voice("system", "k")
-        self.assertEqual(provider, "system")
-        self.assertIn('provider = "auto"', hint)
+        self.assertEqual(provider, "elevenlabs")
+        self.assertIn('"auto"', hint)
+        self.assertEqual(speaker.choose_voice("system", "k", forced=True), ("system", ""))
         provider, hint = speaker.choose_voice("elevenlabs", "")
         self.assertEqual(provider, "system")
         self.assertIn("no ElevenLabs key", hint)
@@ -406,6 +408,103 @@ class VoiceChoiceTests(unittest.TestCase):
 
     def test_default_is_auto(self):
         self.assertEqual(Config().tts_provider, "auto")
+
+    def test_pasted_key_is_cleaned(self):
+        self.assertEqual(speaker.clean_key(' "sk_ab\u200bc12"\n'), "sk_abc12")
+
+    def test_old_config_with_a_key_uses_elevenlabs(self):
+        import tempfile
+        from voiceos import config as config_mod
+        from voiceos.__main__ import configure_voice
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.toml"
+            path.write_text('[speech]\nprovider = "system"\nelevenlabs_api_key = "sk_123"\n', encoding="utf-8")
+            cfg = config_mod.load(path)
+        sp = speaker.Speaker()
+        with mock.patch.dict("os.environ", {"ELEVENLABS_API_KEY": ""}):
+            configure_voice(sp, cfg)
+        self.assertTrue(sp.uses_elevenlabs)
+        self.assertEqual(sp.eleven_key, "sk_123")
+
+    def test_key_under_the_wrong_section_is_found(self):
+        import tempfile
+        from voiceos import config as config_mod
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.toml"
+            path.write_text('[sites]\nx = "https://x.org"\nelevenlabs_api_key = "sk_9"\n', encoding="utf-8")
+            self.assertEqual(config_mod.load(path).elevenlabs_api_key, "sk_9")
+
+    def test_elevenlabs_error_message_is_shown(self):
+        self.assertEqual(speaker.eleven_error('{"detail": {"status": "quota_exceeded", "message": "No credits"}}'),
+                         ("quota_exceeded", "No credits"))
+        self.assertEqual(speaker.eleven_error("Bad gateway"), ("", "Bad gateway"))
+
+    def test_reload_config_switches_the_voice(self):
+        a = offline_assistant()
+        got = []
+        a.on_reload = got.append
+        a.cfg.path = Path(__file__)  # any existing file; load is mocked
+        with mock.patch("voiceos.config.load", return_value=Config()):
+            quiet(a.handle_text, "reload config")
+        self.assertEqual(len(got), 1)
+
+
+class Utf8PipeTests(unittest.TestCase):
+    def test_text_pipes_without_an_encoding_dont_crash(self):
+        import subprocess
+        import sys
+        from voiceos import winsupport
+        original = subprocess.Popen.__init__
+        try:
+            winsupport.utf8_text_pipes()
+            winsupport.utf8_text_pipes()  # twice is harmless
+            code = "import sys; sys.stdout.buffer.write(bytes([0x81, 0x41])); sys.stderr.buffer.write(bytes([0x81]))"
+            r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+            self.assertEqual((r.stdout, r.stderr), ("\ufffdA", "\ufffd"))
+            r = subprocess.run([sys.executable, "-c", "print('x')"], capture_output=True, text=True,
+                               encoding="latin-1")
+            self.assertEqual(r.stdout.strip(), "x")  # an explicit encoding is kept
+        finally:
+            subprocess.Popen.__init__ = original
+
+
+class EndOfSpeechTests(unittest.TestCase):
+    def test_unfinished_sentences(self):
+        from voiceos.engine import sounds_unfinished
+        for t in ("open the", "Jarvis, set a timer for", "what is the weather in,", "and um…"):
+            self.assertTrue(sounds_unfinished(t), t)
+        for t in ("open Safari.", "what is 2 plus 2", "Jarvis", ""):
+            self.assertFalse(sounds_unfinished(t), t)
+
+    def test_waits_for_the_rest_of_a_sentence(self):
+        from voiceos.engine import Engine
+        recs = iter([b"aa", b"bb"])
+        heard = []
+
+        def transcribe(pcm):
+            heard.append(pcm)
+            return "Jarvis open the" if pcm == b"aa" else "Jarvis open the calculator"
+        listener = mock.Mock(record_phrase=lambda timeout_s=None, abort=None: next(recs, None))
+        e = Engine(offline_assistant(), listener, mock.Mock(transcribe=transcribe), mock.Mock(), sounds=False)
+        self.assertEqual(quiet(e._hear, need_wake=True), "Jarvis open the calculator")
+        self.assertTrue(heard[-1].startswith(b"aa") and heard[-1].endswith(b"bb"))
+
+    def test_background_talk_is_not_extended(self):
+        from voiceos.engine import Engine
+        listener = mock.Mock(record_phrase=mock.Mock(side_effect=[b"aa", b"bb"]))
+        stt = mock.Mock(transcribe=lambda pcm: "and then the")
+        e = Engine(offline_assistant(), listener, stt, mock.Mock(), sounds=False)
+        quiet(e._hear, need_wake=True)
+        self.assertEqual(listener.record_phrase.call_count, 1)
+
+    def test_pause_setting(self):
+        import tempfile
+        from voiceos import config as config_mod
+        self.assertGreaterEqual(Config().end_of_speech_seconds, 1.0)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "config.toml"
+            path.write_text("end_of_speech_seconds = 1.6\n", encoding="utf-8")
+            self.assertEqual(config_mod.load(path).end_of_speech_seconds, 1.6)
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ from __future__ import annotations
 import concurrent.futures
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -33,16 +34,43 @@ CACHE_DIR = Path.home() / ".voiceos" / "tts_cache"
 CACHE_MAX_CHARS = 120
 
 
-def choose_voice(provider: str, eleven_key: str) -> tuple[str, str]:
-    """Which voice to use for the [speech] provider setting, plus a hint for the user (or "")."""
+def choose_voice(provider: str, eleven_key: str, forced: bool = False) -> tuple[str, str]:
+    """Which voice to use for the [speech] provider setting, plus a hint for the user (or "").
+
+    A key means "use ElevenLabs": config files made from older versions say
+    provider = "system" (the old default), and that must not silently win over a
+    key the user just pasted in. Only `--tts system` on the command line (forced)
+    keeps the built-in voice while a key is set.
+    """
     if provider == "auto":
         return ("elevenlabs" if eleven_key else "system"), ""
     if provider == "system" and eleven_key:
-        return "system", ('An ElevenLabs key is set, but [speech] provider = "system", so the built-in '
-                          'voice is used. Set provider = "auto" in your config to use ElevenLabs.')
+        if forced:
+            return "system", ""
+        return "elevenlabs", ('Using ElevenLabs because a key is set (your config still says '
+                              'provider = "system"; change it to "auto" to drop this note).')
     if provider == "elevenlabs" and not eleven_key:
         return "system", "[speech] provider = \"elevenlabs\", but there's no ElevenLabs key; using the built-in voice."
     return provider, ""
+
+
+def clean_key(key: str) -> str:
+    """Drop what copy-and-paste tends to add to a key: spaces, line breaks, quotes, invisible
+    characters. (A non-ASCII character in the key would also crash the HTTP request.)"""
+    return re.sub(r"[^\x21-\x7e]", "", key or "").strip("'\"`")
+
+
+def eleven_error(body: str) -> tuple[str, str]:
+    """ElevenLabs error body -> (status, message), e.g. ("quota_exceeded", "This request exceeds…")."""
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return "", body.strip()[:200]
+    if isinstance(detail, dict):
+        return str(detail.get("status", "")), str(detail.get("message", ""))
+    if isinstance(detail, list) and detail and isinstance(detail[0], dict):
+        return "", str(detail[0].get("msg", ""))
+    return "", str(detail or "")
 
 
 class Speaker:
@@ -50,11 +78,7 @@ class Speaker:
                  eleven_key: str = "", eleven_voice: str = "", eleven_model: str = ""):
         self.enabled = enabled
         self.voice = voice                 # system voice name
-        self.provider = provider           # "elevenlabs" | "system"
-        self.eleven_key = eleven_key
-        self.eleven_voice = eleven_voice or ELEVEN_DEFAULT_VOICE
-        self.eleven_model = eleven_model or ELEVEN_DEFAULT_MODEL
-        self._eleven_off_reason = ""       # set when ElevenLabs failed for good this session
+        self.configure(provider, eleven_key, eleven_voice, eleven_model)
         self._cv = threading.Condition()
         self._items: list[tuple[int, str, concurrent.futures.Future | None]] = []
         self._pending = 0                  # queued + playing
@@ -66,6 +90,28 @@ class Speaker:
         self.last_audio_start = 0.0        # time.monotonic() when the last utterance started playing
 
     # --- public ---------------------------------------------------------------------
+    def configure(self, provider: str, eleven_key: str = "", eleven_voice: str = "",
+                  eleven_model: str = "") -> None:
+        """Set (or, after "reload config", change) which voice is used."""
+        self.provider = provider           # "elevenlabs" | "system"
+        self.eleven_key = clean_key(eleven_key)
+        self.eleven_voice = (eleven_voice or "").strip() or ELEVEN_DEFAULT_VOICE
+        self.eleven_model = (eleven_model or "").strip() or ELEVEN_DEFAULT_MODEL
+        self._eleven_off_reason = ""       # set when ElevenLabs failed for good this session
+        self._eleven_warned = False        # the "falling back to the system voice" note was printed
+
+    @property
+    def uses_elevenlabs(self) -> bool:
+        return self._use_eleven()
+
+    def check_elevenlabs(self) -> str:
+        """Ask ElevenLabs for a tiny bit of speech. Returns "" if it works, else why not."""
+        try:
+            self._eleven_pcm("OK", use_cache=False)
+            return ""
+        except Exception as e:
+            return str(e)
+
     def say(self, text: str) -> None:
         """Speak and wait until it (and anything queued before it) has been spoken."""
         if self.say_async(text):
@@ -141,7 +187,10 @@ class Speaker:
                     self._play_pcm(pcm)
                 return
             except Exception as e:
-                print(f"⚠️  ElevenLabs voice unavailable ({e}); using the system voice.")
+                if not self._eleven_warned:
+                    self._eleven_warned = True
+                    print(f"⚠️  ElevenLabs voice unavailable: {e}. Using the system voice"
+                          + (" for the rest of this session." if self._eleven_off_reason else "."))
         if gen == self._generation:
             self._system_say(text)
 
@@ -150,8 +199,8 @@ class Speaker:
         h = hashlib.sha1(f"{self.eleven_voice}|{self.eleven_model}|{text}".encode()).hexdigest()
         return CACHE_DIR / f"{h}.pcm"
 
-    def _eleven_pcm(self, text: str) -> bytes:
-        cacheable = len(text) <= CACHE_MAX_CHARS
+    def _eleven_pcm(self, text: str, use_cache: bool = True) -> bytes:
+        cacheable = use_cache and len(text) <= CACHE_MAX_CHARS
         path = self._cache_path(text)
         if cacheable and path.exists():
             return path.read_bytes()
@@ -162,14 +211,22 @@ class Speaker:
             with urllib.request.urlopen(req, timeout=15) as r:
                 pcm = r.read()
         except urllib.error.HTTPError as e:
-            detail = e.read().decode("utf-8", "replace")
-            if "quota" in detail or e.code == 402:
-                self._eleven_off_reason = "quota used up"
-                raise RuntimeError("your ElevenLabs credits are used up") from e
-            if e.code in (401, 403):
-                self._eleven_off_reason = "key rejected"
-                raise RuntimeError("the ElevenLabs key was rejected") from e
-            raise RuntimeError(f"HTTP {e.code}") from e
+            status, message = eleven_error(e.read().decode("utf-8", "replace"))
+            said = f" ElevenLabs says: {message}" if message else ""
+            if e.code in (401, 402, 403) or "quota" in status:
+                self._eleven_off_reason = status or f"HTTP {e.code}"
+            if "quota" in status:
+                raise RuntimeError(f"your ElevenLabs credits are used up.{said}") from e
+            if status == "missing_permissions":
+                raise RuntimeError("the ElevenLabs key may not use text to speech: on elevenlabs.io → "
+                                   f"API keys, give it the Text to Speech permission.{said}") from e
+            if e.code == 401:
+                raise RuntimeError(f"ElevenLabs rejected the key (check it was copied completely).{said}") from e
+            raise RuntimeError(f"ElevenLabs error {e.code}.{said}") from e
+        except urllib.error.URLError as e:
+            raise RuntimeError(f"can't reach ElevenLabs ({e.reason})") from e
+        if not pcm:
+            raise RuntimeError("ElevenLabs sent no audio")
         if cacheable and pcm:
             try:
                 CACHE_DIR.mkdir(parents=True, exist_ok=True)

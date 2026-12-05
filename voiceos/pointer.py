@@ -36,7 +36,7 @@ def _accept_language() -> str:
     """Ask for the page in the user's own language, so it matches what's on screen."""
     langs = []
     if IS_MAC:
-        out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True).stdout
+        out = subprocess.run(["defaults", "read", "-g", "AppleLanguages"], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
         langs = re.findall(r'"?([a-z]{2}(?:-[A-Za-z]+)?)"?', out)
     if not langs:
         import locale
@@ -235,7 +235,7 @@ def _mac_front_app() -> tuple[str, str]:
               'tell application "System Events" to set t to ""\n'
               'try\n tell application "System Events" to set t to name of front window of p\nend try\n'
               'return (name of p) & "\n" & t')
-    out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True).stdout
+    out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
     name, _, title = out.strip().partition("\n")
     return name, title
 
@@ -707,7 +707,7 @@ def front_page_url() -> tuple[str, str]:
         elif app in _CHROMIUM:
             script = f'tell application "{app}" to get URL of active tab of front window'
         if script:
-            out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=5).stdout
+            out = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5).stdout
             if out.strip().startswith("http"):
                 return app, out.strip()
         info = screen_info([mouse_position()])

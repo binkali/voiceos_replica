@@ -63,6 +63,8 @@ class Assistant:
         # Ask the user a yes/no question; returns True for yes. Set by the engine/text mode.
         self.confirm: Callable[[str], bool] | None = None
         self.spoke_streaming = False  # the last reply was already spoken while it streamed in
+        # Called with the new config after "reload config" (the voice picks up a new key).
+        self.on_reload: Callable[[config_mod.Config], None] | None = None
         self.ai: ai_mod.AIClient | None = None
         self.instant: InstantAnswers | None = None
         self._instant_started = False
@@ -462,6 +464,11 @@ class Assistant:
             self.apply_config(config_mod.load(self.cfg.path))
         except config_mod.ConfigError as e:
             return f"Your config has an error: {e}"
+        if self.on_reload:
+            try:
+                self.on_reload(self.cfg)
+            except Exception as e:
+                print(f"⚠️  Couldn't apply the new voice settings: {e}")
         n = len(self.cfg.commands)
         return f"Config reloaded, {n} custom command{'s' if n != 1 else ''}."
 
