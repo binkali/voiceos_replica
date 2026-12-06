@@ -30,6 +30,7 @@ from html.parser import HTMLParser
 
 IS_MAC = sys.platform == "darwin"
 IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
 
 
 def _accept_language() -> str:
@@ -61,8 +62,11 @@ class MouseTracker:
         self.keep_s = keep_s
         self.moves: collections.deque = collections.deque(maxlen=4000)
         self._listener = None
+        self._polling = False
 
     def start(self) -> bool:
+        if IS_LINUX:
+            return self._start_linux()
         try:
             from pynput import mouse
             self._listener = mouse.Listener(on_move=self._on_move)
@@ -76,7 +80,30 @@ class MouseTracker:
     def _on_move(self, x, y):
         self.moves.append((time.monotonic(), float(x), float(y)))
 
+    def _start_linux(self) -> bool:
+        """X11: follow the mouse by asking the X server where it is (50 times a second, cheap).
+        Wayland doesn't tell apps where the mouse is, so circling can't work there."""
+        from . import linuxsupport
+        if linuxsupport.mouse_position() is None:
+            if linuxsupport.is_wayland():
+                print("ℹ️  Wayland doesn't share the mouse position, so 'what is this' uses the highlighted "
+                      "text and a screenshot instead of the spot under the mouse.")
+            return False
+        self._polling = True
+
+        def poll():
+            last = None
+            while self._polling:
+                pos = linuxsupport.mouse_position()
+                if pos and pos != last:
+                    self._on_move(*pos)
+                    last = pos
+                time.sleep(0.02)
+        threading.Thread(target=poll, name="mouse", daemon=True).start()
+        return True
+
     def stop(self) -> None:
+        self._polling = False
         if self._listener:
             self._listener.stop()
 
@@ -115,7 +142,11 @@ def find_circle(moves: list[tuple[float, float, float]], since: float):
     return None
 
 
-def mouse_position() -> tuple[float, float]:
+def mouse_position() -> tuple[float, float] | None:
+    """Where the mouse is, in screen pixels; None where the OS won't say (Linux on Wayland)."""
+    if IS_LINUX:
+        from .linuxsupport import mouse_position as x11_position
+        return x11_position()
     from pynput.mouse import Controller
     x, y = Controller().position
     return float(x), float(y)
@@ -307,11 +338,113 @@ def _win_screen_info(points: list[tuple[float, float]]) -> ScreenInfo:
     return info
 
 
+# ---------------------------------------------------------------- Linux ------
+def _linux_screen_info(points: list[tuple[float, float]]) -> ScreenInfo:
+    """The front window (X11) and the highlighted text. Reading single elements would need
+    AT-SPI bindings; the screenshot sent to Gemini covers what is under the mouse instead."""
+    from . import linuxsupport
+    info = ScreenInfo()
+    info.app, info.window_title, _ = linuxsupport.active_window()
+    info.selected_text = linuxsupport.selected_text()[:2000]
+    if is_browser(info.app):
+        info.page_url = _linux_browser_url(info.app)
+    return info
+
+
+def _mozlz4(data: bytes) -> bytes:
+    """Firefox's .jsonlz4 files: a small header, then one LZ4 block."""
+    if not data.startswith(b"mozLz40\0"):
+        raise ValueError("not a mozlz4 file")
+    src, out, i = data[12:], bytearray(), 0
+    n = len(src)
+    while i < n:
+        token = src[i]
+        i += 1
+        length = token >> 4
+        if length == 15:
+            while True:
+                b = src[i]
+                i += 1
+                length += b
+                if b != 255:
+                    break
+        out += src[i:i + length]
+        i += length
+        if i >= n:
+            break
+        offset = src[i] | (src[i + 1] << 8)
+        i += 2
+        length = token & 15
+        if length == 15:
+            while True:
+                b = src[i]
+                i += 1
+                length += b
+                if b != 255:
+                    break
+        length += 4
+        start = len(out) - offset
+        if offset >= length:
+            out += out[start:start + length]
+        else:  # the copy overlaps what it is writing: repeat the pattern
+            pattern = bytes(out[start:])
+            out += (pattern * (length // len(pattern) + 1))[:length]
+    return bytes(out)
+
+
+def _firefox_url() -> str:
+    """URL of the selected tab of Firefox's front window, from its session file (works on
+    Wayland too; Firefox writes it every 15 seconds, so a tab opened just now may be missed)."""
+    from pathlib import Path
+    home = Path.home()
+    roots = [home / ".mozilla/firefox", home / ".config/mozilla/firefox",
+             home / "snap/firefox/common/.mozilla/firefox", home / ".var/app/org.mozilla.firefox/.mozilla/firefox",
+             home / ".var/app/org.mozilla.firefox/config/mozilla/firefox", home / ".librewolf"]
+    files = [f for r in roots if r.is_dir() for f in r.glob("*/sessionstore-backups/recovery.jsonlz4")]
+    if not files:
+        return ""
+    newest = max(files, key=lambda f: f.stat().st_mtime)
+    try:
+        session = json.loads(_mozlz4(newest.read_bytes()))
+        windows = session.get("windows") or []
+        win = windows[max(0, min(len(windows), session.get("selectedWindow") or 1) - 1)]
+        tabs = win.get("tabs") or []
+        tab = tabs[max(0, min(len(tabs), win.get("selected") or 1) - 1)]
+        entries = tab.get("entries") or []
+        url = entries[max(0, min(len(entries), tab.get("index") or len(entries)) - 1)].get("url", "")
+        return url if url.startswith("http") else ""
+    except (OSError, ValueError, IndexError, KeyError, TypeError):
+        return ""
+
+
+def _copy_address_bar() -> str:
+    """X11 only: copy the address bar (Ctrl+L, Ctrl+C) with xdotool and read it back."""
+    from . import linuxsupport
+    from .actions import desktop
+    if linuxsupport.is_wayland() or not linuxsupport.which("xdotool"):
+        return ""
+    before = desktop.clipboard_text()
+    linuxsupport.run(["xdotool", "key", "--clearmodifiers", "ctrl+l", "ctrl+c", "Escape"], timeout=5)
+    time.sleep(0.3)
+    url = desktop.clipboard_text().strip()
+    if before and before != url and linuxsupport.which("xclip"):
+        subprocess.run(["xclip", "-selection", "clipboard"], input=before, text=True, timeout=5)  # put it back
+    return url if url.startswith("http") and " " not in url else ""
+
+
+def _linux_browser_url(app: str) -> str:
+    if any(b in (app or "").lower() for b in ("firefox", "librewolf", "zen")):
+        return _firefox_url() or _copy_address_bar()
+    return _copy_address_bar()
+
+
 def screen_info(points: list[tuple[float, float]]) -> ScreenInfo:
     if IS_MAC:
         return _mac_screen_info(points)
     if IS_WINDOWS:
         return _win_screen_info(points)
+    if IS_LINUX:
+        return _linux_screen_info(points)
     return ScreenInfo()
 
 
@@ -543,10 +676,15 @@ def gather(tracker: MouseTracker | None) -> tuple[ScreenInfo, PageFacts | None, 
         pad = 40
         last_region = (l - pad, t - pad, r + pad, b + pad)
     else:
-        how = "the element under the mouse pointer"
-        points = [mouse_position()]
-        x, y = points[0]
-        last_region = (x - 300, y - 200, x + 300, y + 200)
+        pos = mouse_position()
+        if pos is None:  # Linux on Wayland: the screenshot shows the whole screen instead
+            how = "the screen (the mouse position isn't known)"
+            points, last_region = [], None
+        else:
+            how = "the element under the mouse pointer"
+            points = [pos]
+            x, y = pos
+            last_region = (x - 300, y - 200, x + 300, y + 200)
     screen = screen_info(points)
     page = None
     if screen.page_url.startswith("http"):
@@ -661,6 +799,8 @@ def screenshot_png(region: tuple[float, float, float, float] | None = None) -> b
 
 def _capture(region: tuple[float, float, float, float] | None = None) -> bytes | None:
     region = region or last_region
+    if IS_LINUX:
+        return _linux_capture(region)
     if not region:
         return None
     l, t, r, b = (max(0, round(v)) for v in region)
@@ -693,6 +833,35 @@ def _capture(region: tuple[float, float, float, float] | None = None) -> bytes |
     return None
 
 
+def _linux_capture(region) -> bytes | None:
+    """Screenshot with the desktop's own tool, cut down to the region if it is known."""
+    import io
+    import os
+    import tempfile
+    from PIL import Image
+    from . import linuxsupport
+    fd, path = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        if not linuxsupport.screenshot(path):
+            return None
+        img = Image.open(path)
+        img.load()
+        if region:
+            l, t, r, b = (max(0, round(v)) for v in region)
+            img = img.crop((l, t, min(r, img.width), min(b, img.height)))
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        return out.getvalue()
+    except Exception:
+        return None
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 _CHROMIUM = ("Google Chrome", "Google Chrome Canary", "Chromium", "Brave Browser", "Microsoft Edge",
              "Arc", "Vivaldi", "Opera")
 
@@ -712,7 +881,21 @@ def front_page_url() -> tuple[str, str]:
                 return app, out.strip()
         info = screen_info([mouse_position()])
         return app or info.app, info.page_url if info.page_url.startswith("http") else ""
-    info = screen_info([mouse_position()])
+    if IS_LINUX:
+        from . import linuxsupport
+        from .actions import desktop
+        app, _, _ = linuxsupport.active_window()
+        url = _linux_browser_url(app) if app else ""
+        if not url and not app:
+            # Wayland: the front window is unknown. Firefox's session file still names its tab.
+            url = _firefox_url()
+            app = "Firefox" if url else ""
+        if not url:  # a page address the user just copied
+            copied = desktop.clipboard_text().strip()
+            url = copied if copied.startswith("http") and " " not in copied else ""
+        return app, url
+    pos = mouse_position()
+    info = screen_info([pos] if pos else [])
     return info.app, info.page_url if info.page_url.startswith("http") else ""
 
 

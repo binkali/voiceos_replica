@@ -1,4 +1,4 @@
-"""Opening and closing desktop applications on macOS and Windows.
+"""Opening and closing desktop applications on Linux, macOS and Windows.
 
 Each platform implements the same three functions:
     find_installed(name) -> real app name or None
@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
+import signal
 import subprocess
 import sys
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
@@ -18,6 +22,7 @@ from ..fuzzy import best_match, key
 
 IS_MAC = sys.platform == "darwin"
 IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
 
 
 class AppError(Exception):
@@ -318,6 +323,341 @@ def _win_close(name: str, force: bool) -> list[str]:
 
 
 # ============================================================================
+# Linux (freedesktop .desktop files: works on GNOME, KDE, XFCE, Cinnamon, …)
+# ============================================================================
+# Spoken name -> likely real app names, tried in order (desktops name their apps differently).
+LINUX_ALIASES: dict[str, tuple[str, ...]] = {
+    "chrome": ("Google Chrome", "Chromium"),
+    "google chrome": ("Google Chrome", "Chromium"),
+    "vs code": ("Visual Studio Code", "VSCodium", "Code - OSS"),
+    "vscode": ("Visual Studio Code", "VSCodium", "Code - OSS"),
+    "code": ("Visual Studio Code", "VSCodium", "Code - OSS"),
+    "edge": ("Microsoft Edge",),
+    "word": ("LibreOffice Writer", "OnlyOffice"),
+    "excel": ("LibreOffice Calc", "OnlyOffice"),
+    "powerpoint": ("LibreOffice Impress", "OnlyOffice"),
+    "teams": ("Microsoft Teams", "Teams for Linux"),
+    "files": ("Files", "Dolphin", "Nautilus", "Thunar", "Nemo", "Caja", "PCManFM"),
+    "file manager": ("Files", "Dolphin", "Nautilus", "Thunar", "Nemo", "Caja", "PCManFM"),
+    "file explorer": ("Files", "Dolphin", "Nautilus", "Thunar", "Nemo", "Caja", "PCManFM"),
+    "explorer": ("Files", "Dolphin", "Nautilus", "Thunar", "Nemo", "Caja", "PCManFM"),
+    "finder": ("Files", "Dolphin", "Nautilus", "Thunar", "Nemo", "Caja", "PCManFM"),
+    "terminal": ("Terminal", "Console", "Konsole", "GNOME Terminal", "Ptyxis", "Xfce Terminal",
+                 "QTerminal", "Tilix", "Alacritty", "kitty", "WezTerm", "XTerm"),
+    "command prompt": ("Terminal", "Console", "Konsole", "GNOME Terminal", "Ptyxis", "Xfce Terminal"),
+    "cmd": ("Terminal", "Console", "Konsole", "GNOME Terminal", "Ptyxis", "Xfce Terminal"),
+    "settings": ("Settings", "System Settings", "Xfce Settings Manager", "Cinnamon Settings"),
+    "system settings": ("Settings", "System Settings", "Xfce Settings Manager", "Cinnamon Settings"),
+    "system preferences": ("Settings", "System Settings", "Xfce Settings Manager", "Cinnamon Settings"),
+    "preferences": ("Settings", "System Settings", "Xfce Settings Manager"),
+    "control panel": ("Settings", "System Settings", "Xfce Settings Manager"),
+    "calculator": ("Calculator", "KCalc", "Qalculate!", "Galculator", "SpeedCrunch", "Mate Calculator"),
+    "calc": ("Calculator", "KCalc", "Qalculate!", "Galculator", "SpeedCrunch"),
+    "text editor": ("Text Editor", "Kate", "KWrite", "gedit", "Mousepad", "Pluma", "Xed", "FeatherPad"),
+    "editor": ("Text Editor", "Kate", "KWrite", "gedit", "Mousepad", "Pluma", "Xed"),
+    "notepad": ("Text Editor", "KWrite", "Kate", "gedit", "Mousepad", "Pluma", "Xed", "FeatherPad"),
+    "textedit": ("Text Editor", "KWrite", "Kate", "gedit", "Mousepad", "Pluma", "Xed"),
+    "notes": ("Notes", "Text Editor", "KNotes", "Xournal++", "KWrite"),
+    "task manager": ("System Monitor", "Resources", "Mission Center", "Task Manager", "KSysGuard"),
+    "activity monitor": ("System Monitor", "Resources", "Mission Center", "Task Manager"),
+    "app store": ("Software", "Discover", "GNOME Software", "Pamac", "Software Manager"),
+    "store": ("Software", "Discover", "GNOME Software", "Pamac", "Software Manager"),
+    "paint": ("Pinta", "KolourPaint", "Drawing", "GIMP"),
+    "music": ("Music", "Rhythmbox", "Elisa", "Lollypop", "Amberol", "Strawberry"),
+    "itunes": ("Music", "Rhythmbox", "Elisa", "Lollypop", "Strawberry"),
+    "photos": ("Image Viewer", "Gwenview", "Shotwell", "Loupe", "Eye of GNOME", "Ristretto"),
+    "mail": ("Thunderbird", "Evolution", "Geary", "KMail", "Mail"),
+    "email": ("Thunderbird", "Evolution", "Geary", "KMail", "Mail"),
+    "calendar": ("Calendar", "KOrganizer", "Merkuro Calendar", "Evolution"),
+    "camera": ("Camera", "Cheese", "Kamoso", "Snapshot"),
+    "screenshot": ("Screenshot", "Spectacle", "Flameshot", "Xfce Screenshooter"),
+    "vlc": ("VLC media player",),
+}
+
+# Never close these, even if the user asks: the desktop would break.
+LINUX_PROTECTED = {
+    "systemd", "init", "dbus-daemon", "dbus-broker", "xorg", "x", "xwayland", "gnome-shell", "gnome-session-b",
+    "gnome-session-binary", "plasmashell", "kwin_wayland", "kwin_x11", "ksmserver", "kded6", "kded5",
+    "pipewire", "pipewire-pulse", "wireplumber", "pulseaudio", "sddm", "gdm", "gdm3", "lightdm",
+    "xfce4-session", "xfwm4", "xfce4-panel", "cinnamon", "cinnamon-session", "mutter", "marco",
+    "mate-session", "openbox", "sway", "hyprland", "weston", "sshd", "login", "polkitd",
+    "at-spi-bus-launcher", "at-spi2-registryd", "xdg-desktop-portal", "python", "python3",
+}
+
+
+@dataclass
+class DesktopApp:
+    name: str          # what it is called in the app menu, e.g. "Firefox"
+    path: Path         # its .desktop file
+    desktop_id: str    # e.g. "org.mozilla.firefox.desktop"
+    exec_line: str     # the Exec= command
+    binary: str        # program file name, e.g. "firefox", for finding it among the processes
+
+
+def _linux_data_dirs() -> list[Path]:
+    home = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    dirs = [home] + [Path(d) for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
+    dirs += [home / "flatpak/exports/share", Path("/var/lib/flatpak/exports/share"), Path("/var/lib/snapd/desktop")]
+    return list(dict.fromkeys(dirs))
+
+
+def _desktop_entry(path: Path) -> dict[str, str]:
+    """Key/value pairs of the [Desktop Entry] group of a .desktop file."""
+    entry: dict[str, str] = {}
+    group = ""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return entry
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("["):
+            group = line
+            continue
+        if group == "[Desktop Entry]" and "=" in line:
+            k, _, v = line.partition("=")
+            entry.setdefault(k.strip(), v.strip())
+    return entry
+
+
+def _exec_argv(exec_line: str, name: str = "", path: Path | None = None) -> list[str]:
+    """Exec= line -> argv, with the %f/%u/… placeholders removed (the spec's field codes)."""
+    try:
+        parts = shlex.split(exec_line)
+    except ValueError:
+        parts = exec_line.split()
+    argv = []
+    for p in parts:
+        if re.fullmatch(r"%[fFuUdDnNvmi]", p):
+            continue
+        p = p.replace("%c", name).replace("%k", str(path or "")).replace("%%", "%")
+        argv.append(p)
+    return argv
+
+
+def _exec_binary(exec_line: str) -> str:
+    """The program an Exec= line starts: 'env A=1 /usr/bin/firefox %u' -> 'firefox'."""
+    argv = _exec_argv(exec_line)
+    while argv and (argv[0] in ("env", "/usr/bin/env") or "=" in argv[0] and not argv[0].startswith("/")):
+        argv.pop(0)
+    while argv and argv[0].startswith("-"):
+        argv.pop(0)
+    if argv and Path(argv[0]).name in ("flatpak", "snap") and "run" in argv:
+        # flatpak run --command=x org.app.Id: the sandboxed program is usually named after the app
+        cmd = next((a.split("=", 1)[1] for a in argv if a.startswith("--command=")), "")
+        app_id = next((a for a in argv[argv.index("run") + 1:] if not a.startswith("-")), "")
+        return cmd or app_id.split(".")[-1].lower()
+    return Path(argv[0]).name if argv else ""
+
+
+def _current_desktops() -> set[str]:
+    return {d.lower() for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d}
+
+
+@lru_cache(maxsize=1)
+def _linux_apps() -> tuple[dict[str, DesktopApp], dict[str, str]]:
+    """(real name -> app, every name it may be called -> real name)."""
+    import shutil
+    apps: dict[str, DesktopApp] = {}
+    names: dict[str, str] = {}
+    seen_ids: set[str] = set()
+    desktops = _current_desktops()
+    lang = (os.environ.get("LANG") or "").split(".")[0]
+    for base in _linux_data_dirs():
+        folder = base / "applications"
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.rglob("*.desktop")):
+            desktop_id = str(path.relative_to(folder)).replace("/", "-")
+            if desktop_id in seen_ids:
+                continue  # an earlier folder (e.g. ~/.local/share) overrides this one
+            seen_ids.add(desktop_id)
+            e = _desktop_entry(path)
+            if e.get("Type", "Application") != "Application" or not e.get("Name") or not e.get("Exec"):
+                continue
+            if e.get("NoDisplay", "").lower() == "true" or e.get("Hidden", "").lower() == "true":
+                continue
+            only = {d.lower() for d in e.get("OnlyShowIn", "").split(";") if d}
+            never = {d.lower() for d in e.get("NotShowIn", "").split(";") if d}
+            if desktops and (only and not only & desktops or never & desktops):
+                continue
+            try_exec = e.get("TryExec")
+            if try_exec and not shutil.which(try_exec):
+                continue
+            name = e["Name"]
+            if name in apps:
+                continue
+            apps[name] = DesktopApp(name, path, desktop_id, e["Exec"], _exec_binary(e["Exec"]))
+            # Other names that should find it: the translated name, the generic name
+            # ("Web Browser"), the file name ("org.kde.kcalc" -> "kcalc") and the program.
+            for other in (e.get(f"Name[{lang}]"), e.get(f"Name[{lang.split('_')[0]}]"), e.get("GenericName"),
+                          desktop_id.removesuffix(".desktop").split(".")[-1], apps[name].binary):
+                if other:
+                    names.setdefault(other, name)
+    for name in apps:
+        names[name] = name  # real names always win over other apps' nicknames
+    return apps, names
+
+
+def _linux_default(kind: str) -> str | None:
+    """Real name of the default browser / file manager, from the desktop's settings."""
+    from ..linuxsupport import run, which
+    desktop_id = ""
+    if kind == "browser" and which("xdg-settings"):
+        desktop_id = run(["xdg-settings", "get", "default-web-browser"], timeout=5).stdout.strip()
+    elif kind == "files" and which("xdg-mime"):
+        desktop_id = run(["xdg-mime", "query", "default", "inode/directory"], timeout=5).stdout.strip()
+    apps, _ = _linux_apps()
+    return next((a.name for a in apps.values() if desktop_id and a.desktop_id == desktop_id), None)
+
+
+def _linux_resolve(name: str, names) -> str | None:
+    """Spoken name -> real app name among `names` (dict or list of real names)."""
+    k = key(name)
+    user = USER_ALIASES.get(k) or USER_ALIASES.get(name.lower().strip())
+    if user:
+        hit = best_match(user, names)
+        if hit:
+            return hit
+    if k in ("browser", "web browser", "internet", "default browser"):
+        hit = _linux_default("browser")
+        if hit and hit in names:
+            return hit
+    if k in ("files", "file manager", "file explorer", "explorer", "finder"):
+        hit = _linux_default("files")
+        if hit and hit in names:
+            return hit
+    real = [n for n in names if not isinstance(names, dict) or names[n] == n]
+    candidates = LINUX_ALIASES.get(k, ())
+    by_key = {key(n): n for n in real}
+    for candidate in candidates:      # exact real names first: "Settings" must not find "Print Settings"
+        if key(candidate) in by_key:
+            return by_key[key(candidate)]
+    if k in by_key:
+        return by_key[k]
+    for candidate in candidates:
+        hit = best_match(candidate, real, cutoff=0.9)
+        if hit:
+            return hit
+    return best_match(name, names)
+
+
+def _linux_find_installed(name: str) -> str | None:
+    apps, names = _linux_apps()
+    hit = _linux_resolve(name, names)
+    return names.get(hit) if hit else None
+
+
+def _linux_launch(app: str) -> None:
+    from ..linuxsupport import which
+    apps, _ = _linux_apps()
+    entry = apps.get(app)
+    detached = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                "start_new_session": True}
+    if entry:
+        # gio / gtk-launch follow the whole desktop-entry spec (D-Bus activation, Terminal=true, …).
+        for cmd in ((["gio", "launch", str(entry.path)] if which("gio") else None),
+                    (["gtk-launch", entry.desktop_id] if which("gtk-launch") else None)):
+            if not cmd:
+                continue
+            try:
+                if subprocess.run(cmd, timeout=15, **detached).returncode == 0:
+                    return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        argv = _exec_argv(entry.exec_line, entry.name, entry.path)
+    else:
+        argv = [app]
+    try:
+        subprocess.Popen(argv, **detached)
+    except OSError as e:
+        raise AppError(f"could not open {app}: {e}") from e
+
+
+def _linux_processes() -> list:
+    """This user's processes (other users' and system processes are never touched)."""
+    import psutil
+    me = os.getuid()
+    procs = []
+    for p in psutil.process_iter(["name", "exe", "cmdline", "uids", "pid", "ppid"]):
+        try:
+            if p.info["uids"] and p.info["uids"].real == me and p.info["pid"] != os.getpid():
+                procs.append(p)
+        except Exception:
+            pass
+    return procs
+
+
+def _proc_names(p) -> set[str]:
+    """Every name a process goes by: 'firefox-esr', 'firefox' (exe), 'Discord' (argv[0])…"""
+    info = p.info
+    out = {(info.get("name") or "").lower()}
+    if info.get("exe"):
+        out.add(Path(info["exe"]).name.lower())
+    if info.get("cmdline"):
+        out.add(Path(info["cmdline"][0]).name.lower())
+    out.discard("")
+    return out
+
+
+def _binary_matches(binary: str, names: set[str]) -> bool:
+    b = binary.lower()
+    # the kernel cuts process names to 15 characters
+    return bool(b) and any(n == b or (len(n) == 15 and b.startswith(n)) for n in names)
+
+
+def _linux_close(name: str, force: bool) -> list[str]:
+    procs = [p for p in _linux_processes() if not _proc_names(p) & LINUX_PROTECTED]
+    apps, names = _linux_apps()
+    label = None
+    matched = []
+    # 1. spoken name -> installed app -> its program -> running processes
+    hit = _linux_resolve(name, names)
+    if hit:
+        app = apps[names[hit]]
+        matched = [p for p in procs if _binary_matches(app.binary, _proc_names(p))]
+        label = app.name
+    # 2. fall back to matching the process names themselves ("close spotify")
+    if not matched:
+        by_name: dict[str, list] = {}
+        for p in procs:
+            by_name.setdefault((p.info.get("name") or "").lower(), []).append(p)
+        stem = best_match(name, [n for n in by_name if n])
+        if stem:
+            if stem in LINUX_PROTECTED:
+                raise AppError(f"I won't close {stem}, it is part of the desktop")
+            matched, label = by_name[stem], stem
+    if not matched:
+        return []
+    pids = {p.pid for p in matched}
+    # Politely ask only the main process (it closes its own helpers); force kills them all.
+    targets = matched if force else [p for p in matched if p.info.get("ppid") not in pids]
+    import psutil
+    for p in targets:
+        try:
+            p.send_signal(signal.SIGKILL if force else signal.SIGTERM)
+        except psutil.NoSuchProcess:
+            pass
+        except psutil.AccessDenied as e:
+            raise AppError(f"I'm not allowed to close {label}") from e
+    if not force:
+        _, alive = psutil.wait_procs(targets, timeout=3)
+        if alive:
+            raise AppError(f"{label} did not close. Say 'force quit {name}' to kill it")
+    return [label]
+
+
+def _linux_running() -> list[str]:
+    apps, _ = _linux_apps()
+    running: set[str] = set()
+    for p in _linux_processes():
+        running |= _proc_names(p)
+    return sorted(a.name for a in apps.values() if _binary_matches(a.binary, running))
+
+
+# ============================================================================
 # Public API
 # ============================================================================
 def find_installed(name: str) -> str | None:
@@ -325,6 +665,8 @@ def find_installed(name: str) -> str | None:
         return _mac_find_installed(name)
     if IS_WINDOWS:
         return _win_find_installed(name)
+    if IS_LINUX:
+        return _linux_find_installed(name)
     return None
 
 
@@ -333,7 +675,9 @@ def launch(app: str) -> None:
         return _mac_launch(app)
     if IS_WINDOWS:
         return _win_launch(app)
-    raise AppError("opening apps is only supported on macOS and Windows")
+    if IS_LINUX:
+        return _linux_launch(app)
+    raise AppError("opening apps is only supported on Linux, macOS and Windows")
 
 
 def close(name: str, force: bool = False) -> list[str]:
@@ -341,7 +685,9 @@ def close(name: str, force: bool = False) -> list[str]:
         return _mac_close(name, force)
     if IS_WINDOWS:
         return _win_close(name, force)
-    raise AppError("closing apps is only supported on macOS and Windows")
+    if IS_LINUX:
+        return _linux_close(name, force)
+    raise AppError("closing apps is only supported on Linux, macOS and Windows")
 
 
 def installed_names() -> list[str]:
@@ -351,6 +697,8 @@ def installed_names() -> list[str]:
             return list(_mac_installed())
         if IS_WINDOWS:
             return list(_win_installed())
+        if IS_LINUX:
+            return list(_linux_apps()[0])
     except Exception:
         pass
     return []
@@ -366,6 +714,8 @@ def running_names() -> list[str]:
             names = {Path(p.info["name"] or "").stem for p in psutil.process_iter(["name"])}
             known = {Path(v).stem.lower(): k for k, v in WIN_PROCESSES.items()}
             return sorted({known[n.lower()].title() for n in names if n.lower() in known})
+        if IS_LINUX:
+            return _linux_running()
     except Exception:
         pass
     return []

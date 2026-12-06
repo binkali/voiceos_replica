@@ -13,7 +13,7 @@ from .speaker import Speaker, choose_voice
 
 
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="voiceos", description="Voice assistant for macOS and Windows")
+    ap = argparse.ArgumentParser(prog="voiceos", description="Voice assistant for Linux and macOS")
     ap.add_argument("--tray", action="store_true", help="run as a menu-bar / system-tray app")
     ap.add_argument("--text", action="store_true", help="type commands instead of speaking them")
     ap.add_argument("--mode", choices=config_mod.MODES, help="wake (default) | always | push")
@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="same as --engine whisper")
     ap.add_argument("--whisper-model", help="tiny.en, base.en, small.en, … (default: base.en)")
     ap.add_argument("--lang", help="speech recognition language, e.g. en-US, de-DE")
-    ap.add_argument("--voice", help="TTS voice name (macOS: `say -v ?` lists them)")
+    ap.add_argument("--voice", help="TTS voice name (macOS: `say -v ?` lists them; Linux: `spd-say -L`)")
     ap.add_argument("--ai", choices=("gemini", "off"), help="turn the Gemini AI on or off")
     ap.add_argument("--tts", choices=("elevenlabs", "system"), help="voice for replies")
     ap.add_argument("--mute", action="store_true", help="don't speak replies out loud")
@@ -38,6 +38,10 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--doctor", action="store_true", help="check microphone, permissions, AI and web access")
     ap.add_argument("--set-key", choices=keys.NAMES, metavar="{" + ",".join(keys.NAMES) + "}",
                     help="save an API key in the OS keychain (asks for it), e.g. --set-key gemini")
+    ap.add_argument("--trigger", action="store_true",
+                    help="make the running VoiceOS listen now, like the hotkey (bind it to a desktop shortcut)")
+    ap.add_argument("--print-shortcut", action="store_true",
+                    help="print the command to put in a desktop keyboard shortcut for push-to-talk")
     return ap
 
 
@@ -71,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
     from .winsupport import prepare_process
     prepare_process()
     args = build_parser().parse_args(argv)
+    if sys.platform.startswith("linux") and not args.trigger and not args.set_key:
+        from .linuxsupport import use_sound_server
+        use_sound_server()  # PipeWire/PulseAudio, not a raw ALSA device
 
     if args.list_devices:
         import sounddevice as sd
@@ -81,6 +88,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.set_key:
         return set_key(args.set_key)
+    if args.print_shortcut:
+        from .trigger import shortcut_command
+        print(shortcut_command())
+        return 0
+    if args.trigger:
+        from . import trigger
+        if trigger.send("talk"):
+            return 0
+        print("VoiceOS isn't running (start it with `python -m voiceos` or `--tray` first).", file=sys.stderr)
+        return 1
 
     try:
         cfg = config_mod.load(args.config)
@@ -163,6 +180,10 @@ def main(argv: list[str] | None = None) -> int:
         if sys.platform == "darwin":
             print("macOS: allow your terminal app under System Settings → Privacy & Security → "
                   "Microphone.", file=sys.stderr)
+        elif sys.platform.startswith("linux"):
+            print("Linux: check that a microphone is connected and not muted (pavucontrol or your "
+                  "sound settings), and that libportaudio2 is installed. `python -m voiceos "
+                  "--list-devices` lists the devices; pick one with --device N.", file=sys.stderr)
         return 1
 
     engine = Engine(assistant, listener, stt, speaker, mode=cfg.mode, wake_words=cfg.wake_words,
@@ -171,10 +192,15 @@ def main(argv: list[str] | None = None) -> int:
                     filler=cfg.filler_phrase, wait_for_more_s=cfg.wait_for_more_seconds)
 
     if args.tray:
-        from .tray import run_tray
-        print("VoiceOS is in your menu bar / system tray.")
-        run_tray(engine, cfg.hotkey, speaker)
-        return 0
+        try:
+            from .tray import run_tray
+        except Exception as e:  # Linux without a tray library or without a graphical session
+            print(f"⚠️  The tray icon isn't available ({type(e).__name__}: {e}); running in the terminal "
+                  "instead. `python -m voiceos --doctor` shows what to install.")
+        else:
+            print("VoiceOS is in your menu bar / system tray.")
+            run_tray(engine, cfg.hotkey, speaker)
+            return 0
 
     return run_terminal(engine, cfg)
 
@@ -220,20 +246,14 @@ def run_text(assistant: Assistant, speaker: Speaker) -> int:
 
 
 def run_terminal(engine, cfg) -> int:
-    hotkeys = None
-    try:
-        from pynput import keyboard
-        hotkeys = keyboard.GlobalHotKeys({cfg.hotkey: engine.trigger})
-        hotkeys.start()
-        hotkey_note = f", or press {cfg.hotkey} to talk"
-    except Exception as e:
-        print(f"⚠️  Hotkey {cfg.hotkey!r} not available: {e}")
-        hotkey_note = ""
+    from . import trigger
+    stop_hotkeys, how_to_talk = trigger.start(cfg.hotkey, engine.trigger)
+    hotkey_note = f", or {how_to_talk} to talk" if how_to_talk else ""
 
     wake = " / ".join(f'"{w}"' for w in cfg.wake_words)
     how = {"wake": f"Start commands with {wake}{hotkey_note}.",
            "always": f"Just say a command{hotkey_note}.",
-           "push": f"Press {cfg.hotkey} to talk."}[cfg.mode]
+           "push": f"{(how_to_talk or 'press ' + cfg.hotkey).capitalize()} to talk."}[cfg.mode]
     engine.speaker.say("Voice assistant ready.")
     print(f"Mode: {cfg.mode} ({cfg.engine} speech). {how} Say 'help' for commands, "
           "'goodbye' or Ctrl+C to quit.")
@@ -242,10 +262,8 @@ def run_terminal(engine, cfg) -> int:
     except KeyboardInterrupt:
         print("\nBye!")
     finally:
-        if hotkeys:
-            hotkeys.stop()
+        stop_hotkeys()
     return 0
-
 
 if __name__ == "__main__":
     code = main()

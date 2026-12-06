@@ -1,4 +1,7 @@
-"""Menu-bar (macOS) / system-tray (Windows) icon with a push-to-talk hotkey.
+"""Menu-bar (macOS) / system-tray (Linux, Windows) icon with a push-to-talk hotkey.
+
+On Linux the icon needs the system's PyGObject with AppIndicator (GNOME needs the
+"AppIndicator" extension; KDE, Cinnamon, XFCE… show it as they are).
 
 The icon color shows what the assistant is doing:
     grey  = idle (push-to-talk mode)     blue   = listening for the wake word
@@ -13,8 +16,35 @@ import sys
 import threading
 
 from PIL import Image, ImageDraw
-import pystray
-from pystray import Menu, MenuItem
+
+
+def _linux_tray_backend() -> str:
+    """pystray tries AppIndicator first, but only survives ImportError: PyGObject without the
+    AppIndicator library raises ValueError and the tray would crash. Pick a working one here."""
+    try:
+        import gi
+    except ImportError:
+        return "xorg"
+    for namespace in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            gi.require_version(namespace, "0.1")
+            return "appindicator"
+        except ValueError:
+            pass
+    try:
+        gi.require_version("Gtk", "3.0")
+        return "gtk"
+    except ValueError:
+        return "xorg"
+
+
+if sys.platform.startswith("linux") and not os.environ.get("PYSTRAY_BACKEND"):
+    os.environ["PYSTRAY_BACKEND"] = _linux_tray_backend()
+
+import pystray  # noqa: E402  (after choosing the backend)
+from pystray import Menu, MenuItem  # noqa: E402
+
+from . import trigger
 
 from . import config as config_mod
 from .engine import ACTIVE, ERROR, IDLE, LISTENING, SPEAKING, THINKING, Engine
@@ -111,11 +141,13 @@ def run_tray(engine: Engine, hotkey: str, speaker) -> None:
         engine.stop()
         icon.stop()
 
+    stop_hotkeys, how_to_talk = trigger.start(hotkey, engine.trigger)
     hotkey_label = hotkey.replace("<", "").replace(">", "").replace("+", " + ").title()
+    talk_label = f"Talk now   ({hotkey_label})" if how_to_talk.startswith("press") else "Talk now"
     icon.menu = Menu(
         MenuItem(lambda _: state["detail"][:60], None, enabled=False),
         Menu.SEPARATOR,
-        MenuItem(f"Talk now   ({hotkey_label})", lambda *_: engine.trigger(), default=True),
+        MenuItem(talk_label, lambda *_: engine.trigger(), default=True),
         MenuItem("Mode", Menu(*[
             MenuItem(label, set_mode(mode), checked=lambda _, m=mode: engine.mode == m, radio=True)
             for mode, label in MODE_LABELS.items()
@@ -135,13 +167,11 @@ def run_tray(engine: Engine, hotkey: str, speaker) -> None:
     )
 
     # --- background pieces --------------------------------------------------------
-    hotkeys = None
-    try:
-        from pynput import keyboard
-        hotkeys = keyboard.GlobalHotKeys({hotkey: engine.trigger})
-        hotkeys.start()
-    except Exception as e:  # bad hotkey string or missing permission
-        print(f"⚠️  Hotkey {hotkey!r} not available: {e}")
+    if sys.platform.startswith("linux") and type(icon).__module__.split(".")[-1] != "_appindicator":
+        print("⚠️  No AppIndicator support found, so the tray icon may not show up (GNOME, KDE on "
+              "Wayland). Install it with: sudo apt install python3-gi gir1.2-ayatanaappindicator3-0.1 "
+              "(Fedora: python3-gobject libayatana-appindicator-gtk3) and create the venv with "
+              "--system-site-packages; on GNOME also enable the AppIndicator extension.")
 
     def worker():
         try:
@@ -157,5 +187,4 @@ def run_tray(engine: Engine, hotkey: str, speaker) -> None:
         icon.run(setup=setup)  # blocks; must be on the main thread on macOS
     finally:
         engine.stop()
-        if hotkeys:
-            hotkeys.stop()
+        stop_hotkeys()

@@ -1,7 +1,7 @@
 """Text-to-speech: ElevenLabs voice, or the voice built into the OS.
 
 ElevenLabs audio is requested as raw 16 kHz PCM and played with sounddevice, so
-nothing extra is needed on either OS. Short replies are cached on disk so that
+nothing extra is needed on any OS. Short replies are cached on disk so that
 repeated phrases ("Opening Safari.") only cost credits once. If ElevenLabs fails
 (quota used up, offline, bad key) the system voice takes over.
 
@@ -148,6 +148,9 @@ class Speaker:
                 proc.terminate()
             except OSError:
                 pass
+            if proc.args and proc.args[0] == "spd-say":
+                # the speech-dispatcher service keeps talking after its client is gone
+                subprocess.Popen(["spd-say", "-C"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if was_speaking:
             try:
                 import sounddevice as sd
@@ -257,9 +260,20 @@ class Speaker:
                       + (f"$s.SelectVoice('{self.voice}'); " if self.voice else "")
                       + "$s.Speak([Console]::In.ReadToEnd())")
                 cmd, stdin = ["powershell", "-NoProfile", "-Command", ps], text
-            elif shutil.which("espeak"):
-                cmd, stdin = ["espeak", text], None
+            elif shutil.which("spd-say"):
+                # Speech Dispatcher: the standard Linux voice (GNOME, KDE and Orca use it).
+                # -w waits until it has been spoken, so stop() can cut it off.
+                cmd, stdin = ["spd-say", "-w"] + (["-y", self.voice] if self.voice else []) + ["--", text], None
+            elif shutil.which("espeak-ng") or shutil.which("espeak"):
+                tool = "espeak-ng" if shutil.which("espeak-ng") else "espeak"
+                cmd, stdin = [tool] + (["-v", self.voice] if self.voice else []), text  # reads stdin
+            elif shutil.which("festival"):
+                cmd, stdin = ["festival", "--tts"], text
             else:
+                if not getattr(self, "_no_voice_warned", False):
+                    self._no_voice_warned = True
+                    print("⚠️  No system voice found: install speech-dispatcher (spd-say) or espeak-ng, "
+                          "or add an ElevenLabs key.")
                 return
             from .winsupport import NO_WINDOW
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin else None,

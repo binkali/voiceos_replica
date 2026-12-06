@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 IS_MAC = sys.platform == "darwin"
 IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
 
 STEP = 10  # percent per "up/down"
 
@@ -81,7 +83,74 @@ def volume(action: str, level: int | None = None) -> str:
             return f"Volume set to about {level} percent."
         return f"Volume {action}."
 
-    raise SystemError_("volume control is only supported on macOS and Windows")
+    if IS_LINUX:
+        return _linux_volume(action, level)
+
+    raise SystemError_("volume control is only supported on Linux, macOS and Windows")
+
+
+# Linux: PipeWire (wpctl), PulseAudio / pipewire-pulse (pactl) or plain ALSA (amixer).
+def _linux_volume_get() -> tuple[int | None, bool]:
+    """(volume in percent, muted) of the default output."""
+    from ..linuxsupport import run, which
+    if which("wpctl"):
+        out = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"]).stdout  # "Volume: 0.40 [MUTED]"
+        m = re.search(r"Volume:\s*([\d.]+)", out)
+        if m:
+            return round(float(m.group(1)) * 100), "MUTED" in out
+    if which("pactl"):
+        vol = run(["pactl", "get-sink-volume", "@DEFAULT_SINK@"]).stdout
+        mute = run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"]).stdout
+        m = re.search(r"(\d+)%", vol)
+        if m:
+            return int(m.group(1)), "yes" in mute.lower()
+    if which("amixer"):
+        out = run(["amixer", "sget", "Master"]).stdout
+        m = re.search(r"\[(\d+)%\]", out)
+        if m:
+            return int(m.group(1)), "[off]" in out
+    return None, False
+
+
+def _linux_volume_set(percent: int | None = None, mute: bool | None = None) -> bool:
+    from ..linuxsupport import run, which
+    if which("wpctl") and _linux_volume_get()[0] is not None:
+        ok = True
+        if percent is not None:
+            ok = run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{percent / 100:.2f}"]).returncode == 0
+        if mute is not None:
+            ok = run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if mute else "0"]).returncode == 0 and ok
+        return ok
+    if which("pactl"):
+        ok = True
+        if percent is not None:
+            ok = run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%"]).returncode == 0
+        if mute is not None:
+            ok = run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if mute else "0"]).returncode == 0 and ok
+        return ok
+    if which("amixer"):
+        args = ([f"{percent}%"] if percent is not None else []) + \
+               (["mute" if mute else "unmute"] if mute is not None else [])
+        return run(["amixer", "-q", "sset", "Master", *args]).returncode == 0
+    return False
+
+
+def _linux_volume(action: str, level: int | None) -> str:
+    current, _ = _linux_volume_get()
+    if current is None:
+        raise SystemError_("I can't find a volume control. Install wireplumber (wpctl), "
+                           "pulseaudio-utils (pactl) or alsa-utils (amixer)")
+    if action == "mute":
+        _linux_volume_set(mute=True)
+        return "Muted."
+    if action == "unmute":
+        _linux_volume_set(mute=False)
+    elif action in ("up", "down", "set"):
+        target = {"up": current + STEP, "down": current - STEP}.get(action, level or 0)
+        target = max(0, min(100, target))
+        _linux_volume_set(target, mute=False if action != "down" else None)
+    now, _ = _linux_volume_get()
+    return f"Volume is at {now} percent." if now is not None else "Done."
 
 
 # ----------------------------------------------------------------------------
@@ -135,7 +204,38 @@ def brightness(action: str, level: int | None = None) -> str:
                     f".WmiSetBrightness(1, {target})")
         return f"Brightness is at {target} percent."
 
-    raise SystemError_("brightness control is only supported on macOS and Windows")
+    if IS_LINUX:
+        return _linux_brightness(action, level)
+
+    raise SystemError_("brightness control is only supported on Linux, macOS and Windows")
+
+
+def _linux_brightness(action: str, level: int | None) -> str:
+    """Laptop screen brightness: brightnessctl if installed, otherwise the kernel's backlight
+    device, changed through systemd-logind (allowed for the logged-in user, no root needed)."""
+    from ..linuxsupport import gdbus, run, which
+    backlights = sorted(Path("/sys/class/backlight").glob("*")) if Path("/sys/class/backlight").is_dir() else []
+    if not backlights:
+        raise SystemError_("I can only change the brightness of a laptop's built-in screen")
+    dev = backlights[0]
+    try:
+        current_raw = int((dev / "brightness").read_text())
+        maximum = int((dev / "max_brightness").read_text()) or 1
+    except (OSError, ValueError) as e:
+        raise SystemError_("I can't read the screen brightness") from e
+    current = round(current_raw * 100 / maximum)
+    target = {"up": current + STEP, "down": current - STEP}.get(action, level or 0)
+    target = max(1, min(100, target))  # 0 would turn the screen off completely
+    if which("brightnessctl"):
+        ok = run(["brightnessctl", "--device", dev.name, "set", f"{target}%"]).returncode == 0
+    else:
+        raw = max(1, round(target * maximum / 100))
+        ok = gdbus("system", "org.freedesktop.login1", "/org/freedesktop/login1/session/auto",
+                   "org.freedesktop.login1.Session.SetBrightness",
+                   "'backlight'", f"'{dev.name}'", f"uint32 {raw}").returncode == 0
+    if not ok:
+        raise SystemError_("the brightness change was refused. Installing brightnessctl usually fixes that")
+    return f"Brightness is at {target} percent."
 
 
 # ----------------------------------------------------------------------------
@@ -185,7 +285,47 @@ def media(action: str) -> str:
     if IS_WINDOWS:
         _win_press(VK["playpause" if action in ("play", "pause") else action])
         return words[action]
-    raise SystemError_("media control is only supported on macOS and Windows")
+    if IS_LINUX:
+        _linux_media(action)
+        return words[action]
+    raise SystemError_("media control is only supported on Linux, macOS and Windows")
+
+
+_MPRIS_METHOD = {"playpause": "PlayPause", "play": "Play", "pause": "Pause", "next": "Next", "previous": "Previous"}
+
+
+def _mpris_players() -> list[str]:
+    """D-Bus names of running media players (Spotify, VLC, browsers playing YouTube, …),
+    the one that is playing right now first."""
+    from ..linuxsupport import gdbus
+    out = gdbus("session", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames").stdout
+    players = re.findall(r"'(org\.mpris\.MediaPlayer2\.[^']+)'", out)
+
+    def playing(name: str) -> bool:
+        r = gdbus("session", name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties.Get",
+                  "'org.mpris.MediaPlayer2.Player'", "'PlaybackStatus'", timeout=2)
+        return "Playing" in r.stdout
+    return sorted(players, key=lambda n: not playing(n))
+
+
+def _linux_media(action: str) -> None:
+    """Media players on Linux all speak MPRIS over D-Bus; playerctl is the friendliest way in."""
+    from ..linuxsupport import gdbus, run, which
+    if which("playerctl"):
+        cmd = {"playpause": "play-pause"}.get(action, action)
+        r = run(["playerctl", cmd])
+        if r.returncode == 0:
+            return
+        if "No players found" in (r.stderr + r.stdout):
+            raise SystemError_("no media player is running")
+    if not which("gdbus"):
+        raise SystemError_("media control needs playerctl: install it with your package manager")
+    players = _mpris_players()
+    if not players:
+        raise SystemError_("no media player is running")
+    r = gdbus("session", players[0], "/org/mpris/MediaPlayer2", f"org.mpris.MediaPlayer2.Player.{_MPRIS_METHOD[action]}")
+    if r.returncode != 0:
+        raise SystemError_("the media player didn't respond")
 
 
 # ----------------------------------------------------------------------------
@@ -215,7 +355,16 @@ def screenshot() -> str:
         if r.returncode != 0 or not path.exists():
             raise SystemError_("the screenshot failed")
         return "Screenshot saved to Pictures, Screenshots."
-    raise SystemError_("screenshots are only supported on macOS and Windows")
+    if IS_LINUX:
+        from ..linuxsupport import screenshot as take, user_dir
+        folder = user_dir("PICTURES", "Pictures") / "Screenshots"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"Screenshot {stamp}.png"
+        if not take(path):
+            raise SystemError_("the screenshot failed. Install your desktop's screenshot tool "
+                               "(gnome-screenshot, spectacle, grim or scrot)")
+        return f"Screenshot saved to {folder.parent.name}, Screenshots."
+    raise SystemError_("screenshots are only supported on Linux, macOS and Windows")
 
 
 def lock() -> str:
@@ -228,7 +377,27 @@ def lock() -> str:
     if IS_WINDOWS:
         _run(["rundll32.exe", "user32.dll,LockWorkStation"])
         return "Locking the screen."
-    raise SystemError_("locking is only supported on macOS and Windows")
+    if IS_LINUX:
+        _linux_lock()
+        return "Locking the screen."
+    raise SystemError_("locking is only supported on Linux, macOS and Windows")
+
+
+def _linux_lock() -> None:
+    """GNOME, KDE, Cinnamon, … all react to logind's lock request; the rest via the screensaver."""
+    from ..linuxsupport import gdbus, run, which
+    attempts = [
+        ["loginctl", "lock-session"],
+        ["gdbus", "call", "--session", "--dest", "org.freedesktop.ScreenSaver", "--object-path",
+         "/org/freedesktop/ScreenSaver", "--method", "org.freedesktop.ScreenSaver.Lock"],
+        ["gdbus", "call", "--session", "--dest", "org.gnome.ScreenSaver", "--object-path",
+         "/org/gnome/ScreenSaver", "--method", "org.gnome.ScreenSaver.Lock"],
+        ["xdg-screensaver", "lock"], ["dm-tool", "lock"], ["xflock4"], ["light-locker-command", "-l"],
+    ]
+    for cmd in attempts:
+        if which(cmd[0]) and run(cmd).returncode == 0:
+            return
+    raise SystemError_("I couldn't lock the screen on this desktop")
 
 
 def sleep() -> None:
@@ -237,5 +406,11 @@ def sleep() -> None:
     elif IS_WINDOWS:
         _powershell("Add-Type -AssemblyName System.Windows.Forms; "
                     "[System.Windows.Forms.Application]::SetSuspendState('Suspend', $false, $false)")
+    elif IS_LINUX:
+        from ..linuxsupport import run, which
+        for cmd in (["systemctl", "suspend"], ["loginctl", "suspend"]):
+            if which(cmd[0]) and run(cmd).returncode == 0:
+                return
+        raise SystemError_("this computer refused to go to sleep")
     else:
-        raise SystemError_("sleep is only supported on macOS and Windows")
+        raise SystemError_("sleep is only supported on Linux, macOS and Windows")

@@ -1,56 +1,84 @@
 # VoiceOS
 
-A voice assistant for **macOS** and **Windows**. It opens and closes apps, opens websites, searches the web, and controls volume, brightness, music, screenshots, screen lock and sleep. You can add your own commands. It also has an AI (Google Gemini, with just an API key) that answers questions from live Google results, answers prepared at startup, instant maths/conversions/world time/weather, timers and reminders, a memory for facts about you, clipboard and web-page summaries, dictation, a natural ElevenLabs voice, and "what is this?" for whatever the mouse points at. Without a key, the commands and quick answers still work.
+A voice assistant for **Linux** and **macOS**. It opens and closes apps, opens websites, searches the web, and controls volume, brightness, music, screenshots, screen lock and sleep. You can add your own commands. It also has an AI (Google Gemini, with just an API key) that answers questions from live Google results, answers prepared at startup, instant maths/conversions/world time/weather, timers and reminders, a memory for facts about you, clipboard and web-page summaries, dictation, a natural ElevenLabs voice, and "what is this?" for whatever the mouse points at. Without a key, the commands and quick answers still work.
+
+> Using Windows? Use the [`windows-support`](https://github.com/binkali/voiceos_replica/tree/windows-support) branch: `git clone -b windows-support https://github.com/binkali/voiceos_replica.git`.
 
 ## Setup
 
-Requires Python 3.11 or newer (3.13 recommended: every dependency has ready-made packages for it on Windows and macOS). For the AI you only need a free Gemini API key (see [Gemini](#gemini-api-key)).
+Requires Python 3.11 or newer. For the AI you only need a free Gemini API key (see [Gemini](#gemini-api-key)).
 
-### Windows (step by step)
+### Linux (step by step)
 
-1. **Install the tools** (PowerShell; or download them from python.org and git-scm.com, and tick "Add python.exe to PATH" in the Python installer):
-   ```powershell
-   winget install -e --id Python.Python.3.13
-   winget install -e --id Git.Git
+Works on GNOME, KDE Plasma, XFCE, Cinnamon and others, on Wayland and X11 (tested on KDE Plasma 6 / Wayland and X11).
+
+1. **Install the system packages.** The tray icon needs your distribution's own PyGObject (it isn't on PyPI as a ready-made package), and the microphone needs PortAudio:
+   ```bash
+   # Debian, Ubuntu, Mint, Kali, Pop!_OS
+   sudo apt install git python3-venv python3-gi gir1.2-ayatanaappindicator3-0.1 libportaudio2 \
+       speech-dispatcher xclip wl-clipboard playerctl libnotify-bin
+   # Fedora
+   sudo dnf install git python3-gobject libayatana-appindicator-gtk3 portaudio speech-dispatcher-utils \
+       xclip wl-clipboard playerctl libnotify
+   # Arch, Manjaro
+   sudo pacman -S git python-gobject libayatana-appindicator portaudio speech-dispatcher \
+       xclip wl-clipboard playerctl libnotify
    ```
-   Close and reopen PowerShell afterwards so the new commands are found.
+   Optional, for "type …" (dictation): `xdotool` on X11; on Wayland `wtype` (Sway, Hyprland) or `ydotool` (GNOME, KDE; its `ydotoold` service must be running). `brightnessctl` makes brightness changes more reliable on some laptops. On **GNOME**, also turn on the "AppIndicator and KStatusNotifierItem Support" extension (Ubuntu has it on already) so the tray icon shows.
 2. **Clone the repo and enter it:**
-   ```powershell
+   ```bash
    git clone https://github.com/binkali/voiceos_replica.git
    cd voiceos_replica
    ```
-   (For a branch other than `main`, add `-b <branch>`, e.g. `git clone -b windows-support …`.)
-3. **Create the virtual environment and install everything:**
-   ```powershell
-   py -3.13 -m venv .venv
-   .venv\Scripts\python -m pip install --upgrade pip
-   .venv\Scripts\python -m pip install -r requirements.txt
+3. **Create the virtual environment and install everything.** Use the system's `python3` and `--system-site-packages`, so the venv sees the PyGObject installed in step 1:
+   ```bash
+   python3 -m venv --system-site-packages .venv
+   .venv/bin/python -m pip install --upgrade pip
+   .venv/bin/python -m pip install -r requirements.txt
    ```
-   If PowerShell refuses to run scripts later, you don't need to activate the venv: always call `.venv\Scripts\python` directly as shown.
 4. **Create your config and add your keys:**
-   ```powershell
-   .venv\Scripts\python -m voiceos --init-config      # prints C:\Users\<you>\.voiceos\config.toml
-   notepad $HOME\.voiceos\config.toml
+   ```bash
+   .venv/bin/python -m voiceos --init-config      # prints ~/.voiceos/config.toml
+   nano ~/.voiceos/config.toml
    ```
    - `[ai]` → `gemini_api_key = "…"` (free key at <https://aistudio.google.com/apikey>)
-   - `[speech]` → `elevenlabs_api_key = "…"` for the natural voice (optional; the key alone switches it on, even in older config files that still say `provider = "system"`; without a key the Windows voice is used). `python -m voiceos --doctor` tests the key and shows ElevenLabs' own error message if it's refused
+   - `[speech]` → `elevenlabs_api_key = "…"` for the natural voice (optional; the key alone switches it on, even in older config files that still say `provider = "system"`; without a key the system voice, Speech Dispatcher, is used). `--doctor` tests the key and shows ElevenLabs' own error message if it's refused
 
-   Or keep them in Windows Credential Manager instead of the file:
-   `.venv\Scripts\python -m voiceos --set-key gemini` (and `--set-key elevenlabs`).
-5. **Allow the microphone:** Settings → Privacy & security → Microphone → turn on "Microphone access" and "Let desktop apps access your microphone".
+   Or keep them in your desktop's keyring (GNOME Keyring / KWallet) instead of the file:
+   `.venv/bin/python -m voiceos --set-key gemini` (and `--set-key elevenlabs`).
+5. **Set up push-to-talk.** Wayland doesn't let apps watch the keyboard, so the hotkey is a shortcut in your desktop's own settings. Print the command for it:
+   ```bash
+   .venv/bin/python -m voiceos --print-shortcut
+   ```
+   - GNOME: Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts → **+**, paste the command, press e.g. Ctrl+Alt+Space.
+   - KDE Plasma: System Settings → Keyboard → Shortcuts → Add New → Command or Script, paste the command, set the shortcut.
+   - XFCE: Settings → Keyboard → Application Shortcuts → Add.
+
+   Pressing it makes VoiceOS listen right away, exactly like the hotkey on a Mac. (On X11 you can use the `hotkey` from the config instead: `sudo apt install python3-dev && .venv/bin/python -m pip install pynput`.)
 6. **Check everything:**
-   ```powershell
-   .venv\Scripts\python -m voiceos --doctor
+   ```bash
+   .venv/bin/python -m voiceos --doctor
    ```
+   It lists every helper program it found and what's missing.
 7. **Run it:**
-   ```powershell
-   .venv\Scripts\python -m voiceos --tray      # icon in the system tray (click ^ next to the clock)
-   .venv\Scripts\python -m voiceos             # or in the terminal
-   .venv\Scripts\python -m voiceos --text      # or type instead of speaking, to try it out
+   ```bash
+   .venv/bin/python -m voiceos --tray      # icon in the system tray / top bar
+   .venv/bin/python -m voiceos             # or in the terminal
+   .venv/bin/python -m voiceos --text      # or type instead of speaking, to try it out
    ```
-   The first start downloads the Whisper speech model once (~470 MB). Say "Jarvis, what time is it?" or press **Ctrl+Alt+Space** and speak.
+   The first start downloads the Whisper speech model once (~470 MB). Say "Jarvis, what time is it?" or press your shortcut and speak.
 
-Windows notes: the hotkey, "what is this?" (UI Automation), screenshots and typing need no extra permissions. To start VoiceOS with Windows, create a shortcut to `<repo>\.venv\Scripts\pythonw.exe -m voiceos --tray` (start in: the repo folder) and put it in the folder that `Win+R` → `shell:startup` opens.
+**Start with your desktop:** create `~/.config/autostart/voiceos.desktop` (put your own path to the repo in it):
+```ini
+[Desktop Entry]
+Type=Application
+Name=VoiceOS
+Exec=/home/YOU/voiceos_replica/.venv/bin/python -m voiceos --tray
+Path=/home/YOU/voiceos_replica
+X-GNOME-Autostart-enabled=true
+```
+
+**The microphone:** VoiceOS records and plays through PipeWire/PulseAudio, so it uses the microphone and speakers chosen in your sound settings. `--list-devices` and `--device N` pick another one.
 
 To update later: `git pull`, then run the `pip install -r requirements.txt` line again.
 
@@ -76,6 +104,21 @@ Give these to the app you run it from (Terminal, iTerm, VS Code…) under System
 | Screen Recording | screenshots that show your windows, not just the wallpaper; Gemini looking at what you point at |
 | Automation | "summarize this page" asks Safari/Chrome for the current tab's address (macOS asks once) |
 
+### What works where on Linux
+
+| Feature | How on Linux |
+|---|---|
+| Open / close apps | the apps in your app menu (`.desktop` files, Flatpak and Snap included); closing asks the app to quit, "force quit" kills it. Parts of the desktop itself are never closed |
+| Volume | `wpctl` (PipeWire), `pactl` (PulseAudio) or `amixer` |
+| Brightness | laptop screens: `brightnessctl`, or the kernel's backlight through systemd-logind (no root needed) |
+| Music | any MPRIS player (Spotify, VLC, Rhythmbox, YouTube in Firefox/Chrome…) via `playerctl` or D-Bus |
+| Screenshot | your desktop's tool (Spectacle, GNOME Screenshot, grim, xfce4-screenshooter, scrot…), saved to Pictures/Screenshots |
+| Lock / sleep | `loginctl lock-session` / `systemctl suspend` |
+| Notifications, clipboard | `notify-send` (or D-Bus), `wl-paste` / `xclip` / `xsel` |
+| "Summarize this page" | Firefox: read from its session file (even on Wayland; it is saved every 15 s, so a tab you opened a moment ago may be missed). Other browsers on X11: the address bar is copied with `xdotool`. Otherwise: copy the page address (Ctrl+L, Ctrl+C) and ask |
+| "What is this?" | the highlighted text, the front window (X11), and, with Gemini, a screenshot of the spot under the mouse (X11) or of the whole screen (Wayland, which doesn't share the mouse position). Circling with the mouse works on X11 |
+| Hotkey | a desktop keyboard shortcut running `--trigger` (see step 5) |
+
 ## How it listens
 
 | Mode | Behaviour |
@@ -86,7 +129,7 @@ Give these to the app you run it from (Terminal, iTerm, VS Code…) under System
 
 Spoken letters are understood however speech recognition writes them: "LJ" also matches "L.J.", "L J" and "el jay", and "Big J" matches "Big Jay". Change the wake words with `wake_word = [...]` in the config. The first one is also the assistant's name.
 
-The hotkey (**Ctrl+Alt+Space** by default) works in every mode and skips the wake word. Change the mode with `--mode`, in the config file, or from the tray menu.
+The hotkey (**Ctrl+Alt+Space** by default; on Linux the desktop shortcut from [step 5](#linux-step-by-step)) works in every mode and skips the wake word. Change the mode with `--mode`, in the config file, or from the tray menu.
 
 ### Speech engines
 - `whisper` (default): runs **offline** with whisper.cpp. It downloads the model once (~470 MB for `small.en`), and recognition then takes about 0.5 s per phrase on Apple Silicon. In tests it recognised all four wake words every time. Use `--whisper-model base.en` for speed (it misses about a third of the wake words). Non-English languages use the multilingual models automatically.
@@ -193,7 +236,7 @@ Replies are spoken by **ElevenLabs** (with `[speech] provider = "auto"`, the def
 | "volume up", "mute", "set volume to 40" | System volume |
 | "brightness down", "set brightness to 70" | Built-in display brightness |
 | "pause", "play", "next song", "previous track" | Media control (Spotify/Music directly, otherwise media keys) |
-| "take a screenshot" | Saves to Desktop (macOS) or Pictures\Screenshots (Windows) |
+| "take a screenshot" | Saves to Desktop (macOS) or Pictures/Screenshots (Linux) |
 | "lock the screen", "put the computer to sleep" | Lock / sleep |
 | "play some lofi music" / "put on Taylor Swift" | Finds it on YouTube |
 | "what is this?", "what font is this?", "explain the highlighted text" | Explains what the mouse points at or circled |
@@ -235,10 +278,12 @@ An action is anything you could say to the assistant, or `shell: …`, `wait: <s
 --offline              use Whisper (same as --engine whisper)
 --whisper-model NAME
 --lang de-DE           recognition language
---voice NAME           system TTS voice (macOS: `say -v ?`)
+--voice NAME           system TTS voice (macOS: `say -v ?`, Linux: `spd-say -L`)
 --ai gemini|off
 --set-key gemini       save an API key in the OS keychain (also: elevenlabs)
---doctor               check microphone, permissions, AI keys and web access
+--doctor               check microphone, permissions, helper programs, AI keys and web access
+--trigger              make the running VoiceOS listen now (for a desktop keyboard shortcut)
+--print-shortcut       print the command line for that shortcut
 --timings              print how long each step of a reply took
 --tts elevenlabs|system
 --mute / --no-sounds   no spoken replies / no chimes
@@ -263,11 +308,13 @@ An action is anything you could say to the assistant, or `shell: …`, `wait: <s
 - `voiceos/instant.py`: startup research for instant answers
 - `voiceos/pointer.py`: "what is this?": mouse path, accessibility elements, page source analysis
 - `voiceos/speaker.py`: ElevenLabs and system voices
-- `voiceos/actions/`: `apps.py`, `web.py`, `system.py`, `desktop.py` (clipboard, typing, notifications), separate code for macOS and Windows
-- `voiceos/tray.py`: menu-bar / tray icon (`pystray`) and global hotkey (`pynput`)
+- `voiceos/actions/`: `apps.py`, `web.py`, `system.py`, `desktop.py` (clipboard, typing, notifications), separate code for Linux and macOS (and Windows, kept for the `windows-support` branch)
+- `voiceos/linuxsupport.py`: Linux helpers: Wayland/X11, sound server, D-Bus, screenshots, mouse and front window on X11
+- `voiceos/trigger.py`: global hotkey (`pynput`) and `--trigger` for desktop keyboard shortcuts
+- `voiceos/tray.py`: menu-bar / tray icon (`pystray`)
 - `voiceos/config.py`, `voiceos/config.example.toml`: settings and custom commands
 
-Windows notes: critical processes (explorer, svchost, …) are never killed. "set volume to N" is approximate. Brightness only works on laptop screens.
+Linux notes: brightness only works on laptop screens. Parts of the desktop (the shell, the window manager, the sound server) are never closed.
 
 ## Tests
 ```bash

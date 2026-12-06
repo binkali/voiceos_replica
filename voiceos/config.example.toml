@@ -12,6 +12,8 @@ mode = "wake"
 wake_word = ["jarvis", "big j", "sniper", "lj"]
 
 # Global push-to-talk hotkey (works in every mode). pynput syntax, e.g. "<cmd>+<shift>+j".
+# Linux: Wayland doesn't let apps watch the keyboard, so instead add a keyboard shortcut in
+# your desktop's settings that runs the command `python -m voiceos --print-shortcut` prints.
 hotkey = "<ctrl>+<alt>+<space>"
 
 # Speech recognition:
@@ -22,7 +24,7 @@ engine = "whisper"
 # whisper_model = "small.en"  # tiny.en / base.en (faster, less accurate) / small.en; or small (any language)
 
 language = "en-US"
-# voice = "Samantha"          # macOS: `say -v ?` lists voices. Windows: e.g. "Microsoft Zira Desktop"
+# voice = "Samantha"          # system voice. macOS: `say -v ?` lists voices. Linux: `spd-say -L`
 speak_replies = true
 sounds = true                  # short chime when the wake word is heard
 follow_up_seconds = 6          # after just the wake word, how long to wait for the command

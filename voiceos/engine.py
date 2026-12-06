@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 import threading
+from pathlib import Path
 import time
 from typing import Callable
 
@@ -96,6 +97,15 @@ def chime(kind: str = "start") -> None:
             import winsound
             flag = winsound.MB_ICONHAND if kind == "error" else winsound.MB_OK
             winsound.MessageBeep(flag)
+        else:
+            # freedesktop sound theme: installed with practically every Linux desktop
+            sound = {"start": "message-new-instant", "end": "complete", "error": "dialog-warning"}.get(kind, "message")
+            path = f"/usr/share/sounds/freedesktop/stereo/{sound}.oga"
+            from .linuxsupport import which
+            player = which("pw-play", "paplay", "canberra-gtk-play", "ogg123")
+            if player and Path(path).exists():
+                args = ["canberra-gtk-play", "-f", path] if player == "canberra-gtk-play" else [player, path]
+                subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         pass
 

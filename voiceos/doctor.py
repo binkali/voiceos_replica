@@ -31,8 +31,9 @@ def _check_mic(r: Report, device) -> None:
             block, _ = stream.read(4800)
         level = float(np.sqrt(np.mean(block.astype(np.float32) ** 2)))
         if level == 0:
-            r.line(WARN, f"Microphone '{info['name']}'", "it records only silence. On a Mac, allow your "
-                   "terminal under System Settings → Privacy & Security → Microphone")
+            where = ("On a Mac, allow your terminal under System Settings → Privacy & Security → Microphone"
+                     if sys.platform == "darwin" else "Check that it isn't muted in your sound settings")
+            r.line(WARN, f"Microphone '{info['name']}'", f"it records only silence. {where}")
         else:
             r.line(OK, f"Microphone '{info['name']}'", f"works (noise level {level:.0f})")
     except Exception as e:
@@ -80,6 +81,57 @@ def _check_mac_permissions(r: Report) -> None:
                    "at. System Settings → Privacy & Security → Screen & System Audio Recording")
     except Exception:
         pass
+
+
+def _check_linux(r: Report) -> None:
+    """Linux desktops differ: say which helper programs were found and what is missing."""
+    if not sys.platform.startswith("linux"):
+        return
+    from .linuxsupport import desktop_name, is_wayland, which, x11_usable
+    session = "Wayland" if is_wayland() else ("X11" if x11_usable() else "no graphical session found")
+    r.line(OK, "Desktop", f"{desktop_name() or 'unknown'} on {session}")
+
+    def tool(what: str, names: tuple[str, ...], install: str, mark: str = WARN) -> None:
+        found = which(*names)
+        r.line(OK if found else mark, what, f"uses {found}" if found else f"not found: install {install}")
+
+    tool("System voice", ("spd-say", "espeak-ng", "espeak", "festival"),
+         "speech-dispatcher or espeak-ng (or add an ElevenLabs key)")
+    tool("Volume control", ("wpctl", "pactl", "amixer"), "wireplumber, pulseaudio-utils or alsa-utils")
+    tool("Media keys", ("playerctl", "gdbus"), "playerctl")
+    tool("Clipboard", (("wl-paste", "xclip", "xsel") if is_wayland() else ("xclip", "xsel")),
+         "wl-clipboard" if is_wayland() else "xclip")
+    tool("Screenshots", ("spectacle", "gnome-screenshot", "grim", "xfce4-screenshooter") if is_wayland()
+         else ("scrot", "maim", "import", "gnome-screenshot", "spectacle", "xfce4-screenshooter"),
+         "your desktop's screenshot tool (gnome-screenshot, spectacle, grim) or scrot")
+    tool("Typing (dictation)", ("wtype", "ydotool") if is_wayland() else ("xdotool",),
+         "wtype (Sway/Hyprland) or ydotool (GNOME/KDE)" if is_wayland() else "xdotool")
+    tool("Notifications", ("notify-send", "gdbus"), "libnotify-bin")
+    tool("Opening apps", ("gio", "gtk-launch"), "libglib2.0-bin")
+    try:
+        import gi
+        try:
+            gi.require_version("AyatanaAppIndicator3", "0.1")
+        except ValueError:
+            gi.require_version("AppIndicator3", "0.1")
+        r.line(OK, "Tray icon (--tray)", "AppIndicator is available")
+    except ImportError:
+        r.line(WARN, "Tray icon (--tray)", "PyGObject not found: sudo apt install python3-gi, and create the venv "
+               "with --system-site-packages (the terminal mode works without it)")
+    except ValueError:
+        r.line(WARN, "Tray icon (--tray)", "AppIndicator not found: sudo apt install gir1.2-ayatanaappindicator3-0.1 "
+               "(Fedora: libayatana-appindicator-gtk3); GNOME also needs the AppIndicator extension")
+    from .trigger import shortcut_command
+    if is_wayland():
+        r.line(WARN, "Push-to-talk hotkey", "Wayland doesn't let apps watch the keyboard: add a keyboard shortcut "
+               f"in your desktop's settings that runs `{shortcut_command()}`")
+    else:
+        try:
+            import pynput  # noqa: F401
+            r.line(OK, "Push-to-talk hotkey", "pynput is installed")
+        except ImportError:
+            r.line(WARN, "Push-to-talk hotkey", "add a desktop keyboard shortcut that runs "
+                   f"`{shortcut_command()}` (or: sudo apt install python3-dev; pip install pynput)")
 
 
 def _check_ai(r: Report, cfg) -> None:
@@ -141,11 +193,12 @@ def _check_rest(r: Report, cfg) -> None:
         r.line(OK, "Voice", "built-in system voice (no ElevenLabs key found)")
     r.line(OK if keys.has_keyring() else WARN, "Keychain storage for API keys",
            "available" if keys.has_keyring() else "optional: pip install keyring")
-    try:
-        import pynput  # noqa: F401
-        r.line(OK, "Hotkey / typing", "pynput is installed")
-    except ImportError:
-        r.line(FAIL, "Hotkey / typing", "pip install pynput")
+    if not sys.platform.startswith("linux"):  # (Linux: see _check_linux)
+        try:
+            import pynput  # noqa: F401
+            r.line(OK, "Hotkey / typing", "pynput is installed")
+        except ImportError:
+            r.line(FAIL, "Hotkey / typing", "pip install pynput")
 
 
 def run_doctor(cfg, device=None) -> int:
@@ -157,6 +210,7 @@ def run_doctor(cfg, device=None) -> int:
     _check_mic(r, device)
     _check_speech(r, cfg)
     _check_mac_permissions(r)
+    _check_linux(r)
     _check_ai(r, cfg)
     _check_web(r)
     _check_rest(r, cfg)

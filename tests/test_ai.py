@@ -153,9 +153,13 @@ class RoutingTests(unittest.TestCase):
     def test_missing_app_and_compound_go_to_ai(self):
         fake = FakeAI({"say": "ok", "actions": []})
         a = assistant_with(fake)
-        quiet(a.handle_text, "open blorbzap")                       # no such app
-        quiet(a.handle_text, "open blorbzap and search for cats")   # a part isn't understood
-        quiet(a.handle_text, "open calculator")                     # normal: no AI
+        from unittest import mock
+        from voiceos.actions import apps
+        installed = lambda name: "Calculator" if "calc" in name.lower() else None  # same on every computer
+        with mock.patch.object(apps, "find_installed", installed):
+            quiet(a.handle_text, "open blorbzap")                       # no such app
+            quiet(a.handle_text, "open blorbzap and search for cats")   # a part isn't understood
+            quiet(a.handle_text, "open calculator")                     # normal: no AI
         self.assertEqual(fake.calls, ["open blorbzap", "open blorbzap and search for cats"])
 
     def test_plain_compound_runs_without_ai(self):

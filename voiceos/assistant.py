@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+import sys
 import subprocess
 import time
 from typing import Callable
@@ -443,7 +444,10 @@ class Assistant:
         text = self._original(r"(?:type|dictate)(?:\s+out)?(?:\s+the\s+words?)?\s+(.+)", cmd.target)
         if self.dry_run:
             return f"[dry run] would type {text!r}"
-        desktop.type_text(text)
+        try:
+            desktop.type_text(text)
+        except desktop.TypingError as e:
+            return f"Sorry, {e}."
         return "Typed it."
 
     def _do_help(self, cmd):
@@ -484,6 +488,9 @@ class Assistant:
         if self.ai and self.cfg.ai_gemini_vision and hasattr(self.ai.backend, "chat_vision"):
             image = pointer.screenshot_png()  # an AI that can see also gets a picture of the spot
         if not screen.elements and not screen.selected_text and not page and not image:
+            if sys.platform.startswith("linux"):
+                return ("I can't read anything under the mouse. Highlight the text you mean and ask again, "
+                        "or add a Gemini key so I can look at the screen.")
             return ("I can't read anything under the mouse. On a Mac, check that this app has "
                     "Accessibility permission.")
         if self.ai:
